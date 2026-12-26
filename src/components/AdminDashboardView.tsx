@@ -49,7 +49,7 @@ import { invalidateAudioTracksCache } from './ReelMediaPlayer';
 import { AdminSongPreviewBar } from './AdminSongPreviewBar';
 import { MigrationPanel } from './MigrationPanel';
 import { isDemoAudioTrack, isValidRemoteAudioUrl, stopAudioPreview } from '../lib/audioCatalog';
-import { uploadAudioToCloudinary, uploadPhotoToCloudinary } from '../lib/cloudinary';
+import { uploadAudioToStorage, uploadPhotoToStorage } from '../lib/storage';
 import { formatCompactNumber, formatRelativeTime } from '../lib/media';
 import type {
   AppSettings,
@@ -421,10 +421,10 @@ export function AdminDashboardView() {
     try {
       setAudioUploading(true);
       setAudioUploadProgress(0);
-      const downloadUrl = await uploadAudioToCloudinary(file, (pct) =>
+      const downloadUrl = await uploadAudioToStorage(file, (pct) =>
         setAudioUploadProgress(pct),
       );
-      if (!isValidRemoteAudioUrl(downloadUrl) || !downloadUrl.startsWith('https://res.cloudinary.com/')) {
+      if (!isValidRemoteAudioUrl(downloadUrl)) {
         throw new Error('Upload Failed');
       }
       setNewTrackAudioUrl(downloadUrl);
@@ -432,9 +432,9 @@ export function AdminDashboardView() {
       setAudioUploadProgress(null);
       setAudioUploading(false);
       setActivePreviewId('__draft__');
-      showNotice('Saved to Cloudinary! Play karke check karein aur Publish karein.');
+      showNotice('Saved to Supabase Storage! Play karke check karein aur Publish karein.');
     } catch (error) {
-      console.error('Cloudinary audio upload error:', error);
+      console.error('Supabase Storage audio upload error:', error);
       stopAudioPreview();
       setActivePreviewId(null);
       setAudioUploadProgress(null);
@@ -491,8 +491,8 @@ export function AdminDashboardView() {
     }
     try {
       setReuploadingSongId(t.id);
-      const downloadUrl = await uploadAudioToCloudinary(file);
-      if (!isValidRemoteAudioUrl(downloadUrl) || !downloadUrl.startsWith('https://res.cloudinary.com/')) {
+      const downloadUrl = await uploadAudioToStorage(file);
+      if (!isValidRemoteAudioUrl(downloadUrl)) {
         throw new Error('Upload Failed');
       }
       await updateDoc(doc(db, 'audio_tracks', t.id), {
@@ -505,9 +505,9 @@ export function AdminDashboardView() {
       );
       await writeAudit('audio.update', 'audio_track', t.id, `Re-uploaded audio file for "${t.title}"`);
       setActivePreviewId(t.id);
-      showNotice(`Saved "${t.title}" to Cloudinary! Tap Play to verify.`);
+      showNotice(`Saved "${t.title}" to Supabase Storage! Tap Play to verify.`);
     } catch (err) {
-      console.error('Cloudinary song re-upload error:', err);
+      console.error('Supabase Storage song re-upload error:', err);
       const msg =
         err instanceof Error && err.message.startsWith('Upload Failed')
           ? err.message
@@ -531,7 +531,7 @@ export function AdminDashboardView() {
     if (!cleanAudioUrl || !isValidRemoteAudioUrl(cleanAudioUrl)) {
       const msg = audioFileUploadFailed
         ? 'Upload Failed'
-        : 'Pehle audio file select karke Cloudinary me upload karein (MP3, M4A, WAV).';
+        : 'Pehle audio file select karke Supabase Storage me upload karein (MP3, M4A, WAV).';
       setAudioFormError(msg);
       showNotice(msg);
       return;
@@ -679,9 +679,9 @@ export function AdminDashboardView() {
     e.target.value = '';
     if (!file) return;
     try {
-      const url = await uploadPhotoToCloudinary(file, 'starkar/qr');
+      const url = await uploadPhotoToStorage(file, 'qr');
       setSettings((prev) => ({ ...prev, upiQrUrl: url }));
-      showNotice('QR uploaded to Cloudinary — tap Save Settings to apply.');
+      showNotice('QR uploaded to Supabase Storage — tap Save Settings to apply.');
     } catch (err) {
       showNotice(err instanceof Error ? err.message : 'Unable to upload QR image.');
     }
@@ -1235,10 +1235,10 @@ export function AdminDashboardView() {
                 <Upload className="w-5 h-5 text-[#C9A24B]" />
                 <span className="text-xs font-semibold text-[#C9A24B]">
                   {audioUploading
-                    ? 'Uploading to Cloudinary…'
+                    ? 'Uploading to Supabase Storage…'
                     : selectedAudioFileName && newTrackAudioUrl.trim()
                       ? `Change Audio File (${selectedAudioFileName})`
-                      : 'Upload Audio File to Cloudinary (MP3, M4A, WAV · max 10MB)'}
+                      : 'Upload Audio File (MP3, M4A, WAV · max 10MB)'}
                 </span>
                 <span className="text-[11px] text-neutral-500">
                   Direct phone/computer se song file choose karein
@@ -1255,7 +1255,7 @@ export function AdminDashboardView() {
               {audioUploadProgress !== null && (
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] text-neutral-500">
-                    <span>Uploading to Cloudinary…</span>
+                    <span>Uploading to Supabase Storage…</span>
                     <span className="font-mono tabular-nums">{audioUploadProgress}%</span>
                   </div>
                   <div className="w-full bg-neutral-200 dark:bg-neutral-800 rounded-full h-1.5 overflow-hidden">
@@ -1265,7 +1265,7 @@ export function AdminDashboardView() {
               )}
             </div>
 
-            {/* Song Preview & Check Player — plays real Cloudinary URL only */}
+            {/* Song Preview & Check Player — plays real Supabase Storage URL */}
             <div className="space-y-1.5">
               <p className="text-[11px] font-medium text-neutral-500">
                 {newTrackAudioUrl.trim() && isValidRemoteAudioUrl(newTrackAudioUrl)
@@ -1273,7 +1273,7 @@ export function AdminDashboardView() {
                   : audioFileUploadFailed
                     ? 'Upload Failed'
                     : audioUploading
-                      ? 'Uploading to Cloudinary…'
+                      ? 'Uploading to Supabase Storage…'
                       : 'Song Check Player'}
               </p>
               {newTrackAudioUrl.trim() && isValidRemoteAudioUrl(newTrackAudioUrl) ? (
@@ -1290,7 +1290,7 @@ export function AdminDashboardView() {
               ) : (
                 <div className="rounded-xl border border-dashed border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#18181D] p-3 text-[11px] text-neutral-500 flex items-center gap-2">
                   <Play className="w-3.5 h-3.5 text-[#C9A24B] shrink-0" />
-                  Upar se audio file upload karein, Cloudinary URL save hote hi yahan Play karke check kar sakte hain.
+                  Upar se audio file upload karein, file save hote hi yahan Play karke check kar sakte hain.
                 </div>
               )}
             </div>

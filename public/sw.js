@@ -1,4 +1,4 @@
-const CACHE_NAME = 'starkar-v11';
+const CACHE_NAME = 'starkar-v12';
 const PRECACHE_URLS = [
   './',
   './index.html',
@@ -58,7 +58,7 @@ function shouldBypassCompletely(url) {
   }
 
   // Allow caching Google Fonts only; bypass ALL other cross-origin requests
-  // (Supabase Auth/DB, Cloudinary, Google OAuth, etc.)
+  // (Supabase Auth/DB/Storage, Google OAuth, etc.)
   if (url.origin !== self.location.origin) {
     return !FONT_HOSTS.has(host);
   }
@@ -124,7 +124,7 @@ self.addEventListener('fetch', (event) => {
 
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
-  // Completely bypass Service Worker for OAuth callbacks, Supabase/Cloudinary APIs, and version.json
+  // Completely bypass Service Worker for OAuth callbacks, Supabase APIs, and version.json
   if (shouldBypassCompletely(url)) {
     return;
   }

@@ -26,7 +26,7 @@ import {
 } from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
 import { OperationType, db, handleFirestoreError } from '../lib/db';
-import { uploadPhotoToCloudinary } from '../lib/cloudinary';
+import { uploadPhotoToStorage } from '../lib/storage';
 import { formatRelativeTime } from '../lib/media';
 import type { AppSettings, SubscriptionPlan, TransactionRecord } from '../lib/types';
 
@@ -159,7 +159,7 @@ export function SubscriptionsView() {
     if (!file) return;
     setModalError('');
     try {
-      const url = await uploadPhotoToCloudinary(file, 'starkar/receipts');
+      const url = await uploadPhotoToStorage(file, 'starkar/receipts');
       setScreenshotUrl(url);
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Unable to upload screenshot.');

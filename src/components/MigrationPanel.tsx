@@ -51,7 +51,7 @@ export function MigrationPanel() {
           <div>
             <h2 className="text-sm font-semibold">Supabase Postgres Database</h2>
             <p className="text-[11px] text-neutral-500">
-              Data &amp; URLs only — all media files (Songs, Reels, Photos) are stored strictly in Cloudinary.
+              Data &amp; URLs in Postgres — all media files (Songs, Reels, Photos) are stored in Supabase Storage (&apos;uploads&apos; bucket).
             </p>
           </div>
         </div>

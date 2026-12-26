@@ -1,4 +1,4 @@
-import { authFetch } from './db';
+import { ensureSupabase } from './supabase';
 
 export const MAX_PHOTO_BYTES = 500 * 1024; // 500KB max per photo
 export const MAX_VIDEO_BYTES = 10 * 1024 * 1024; // 10MB max per Reel/video
@@ -6,7 +6,15 @@ export const MAX_AUDIO_BYTES = 10 * 1024 * 1024; // 10MB max per Song/audio
 export const MAX_VIDEO_HEIGHT = 720;
 export const MAX_VIDEO_WIDTH = 1280;
 
-export type CloudinaryFolder =
+export const SUPABASE_UPLOADS_BUCKET = 'uploads';
+
+export type StorageFolder =
+  | 'photos'
+  | 'videos'
+  | 'audio'
+  | 'avatars'
+  | 'qr'
+  | 'receipts'
   | 'starkar/photos'
   | 'starkar/videos'
   | 'starkar/audio'
@@ -14,16 +22,8 @@ export type CloudinaryFolder =
   | 'starkar/qr'
   | 'starkar/receipts';
 
-interface CloudinaryTicket {
-  configured: boolean;
-  cloudName: string;
-  apiKey: string;
-  timestamp: number;
-  signature: string;
-  folder: CloudinaryFolder;
-  resourceType: 'image' | 'video';
-  transformation?: string | null;
-  error?: string;
+function normalizeFolder(folder: StorageFolder): string {
+  return folder.replace(/^starkar\//, '').replace(/[^a-z0-9_-]/gi, '') || 'photos';
 }
 
 function canvasToBlob(canvas: HTMLCanvasElement, mime: string, quality: number): Promise<Blob> {
@@ -56,8 +56,8 @@ export async function compressPhotoUnder500KB(file: File, maxDimension = 1280): 
       el.src = bitmapUrl;
     });
 
-    let width = img.naturalWidth || img.width;
-    let height = img.naturalHeight || img.height;
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
     let dimLimit = maxDimension;
 
     const qualitySteps = [0.85, 0.72, 0.6, 0.48, 0.36];
@@ -149,7 +149,6 @@ function fitWithin720p(w: number, h: number): { width: number; height: number } 
   const maxH = isPortrait ? MAX_VIDEO_WIDTH : MAX_VIDEO_HEIGHT;
   if (w <= maxW && h <= maxH) return { width: w, height: h };
   const scale = Math.min(maxW / w, maxH / h);
-  // Keep even pixel dimensions for H.264/VP8 encoders
   return {
     width: Math.max(2, Math.floor((w * scale) / 2) * 2),
     height: Math.max(2, Math.floor((h * scale) / 2) * 2),
@@ -172,7 +171,6 @@ export async function compressVideoMax720p10MB(
   try {
     meta = await readVideoMeta(file);
   } catch {
-    // Allow direct upload if metadata reading fails on a <= 10MB video
     if (file.size <= MAX_VIDEO_BYTES) {
       return file;
     }
@@ -217,7 +215,6 @@ export async function compressVideoMax720p10MB(
     if (!ctx) throw new Error('Video compression canvas unavailable.');
 
     const stream = canvas.captureStream(30);
-    // Preserve audio track if supported by browser captureStream
     const videoWithCapture = video as HTMLVideoElement & {
       captureStream?: () => MediaStream;
       mozCaptureStream?: () => MediaStream;
@@ -230,7 +227,6 @@ export async function compressVideoMax720p10MB(
     }
 
     const durationSec = Math.max(1, meta.duration || 15);
-    // Target ~80% of 10MB so container overhead stays strictly under 10MB
     const targetBitsPerSec = Math.max(
       350_000,
       Math.min(1_800_000, Math.floor((MAX_VIDEO_BYTES * 0.78 * 8) / durationSec)),
@@ -290,130 +286,140 @@ export async function compressVideoMax720p10MB(
   }
 }
 
-async function getSignedTicket(
-  folder: CloudinaryFolder,
-  resourceType: 'image' | 'video',
-): Promise<CloudinaryTicket> {
-  const res = await authFetch('/api/cloudinary/signature', {
-    method: 'POST',
-    body: JSON.stringify({ folder, resourceType }),
-  });
-  if (res.status === 404) {
-    throw new Error(
-      'Upload Failed: Server upload signing API is unavailable on static GitHub Pages. Please upload from the AI Studio / Node server URL.',
-    );
-  }
-  const data = (await res.json().catch(() => ({}))) as Partial<CloudinaryTicket>;
-  if (!res.ok || !data.configured || !data.signature || !data.cloudName || !data.apiKey) {
-    const rawMsg =
-      data.error ||
-      'Cloudinary is not configured. Add CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in Settings > Secrets.';
-    throw new Error(rawMsg.startsWith('Upload Failed') ? rawMsg : `Upload Failed: ${rawMsg}`);
-  }
-  return data as CloudinaryTicket;
+function resolveFileExtension(fileName: string, contentType: string, fallbackExt: string): string {
+  const fromName = fileName.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (fromName && fromName.length <= 6) return fromName;
+  if (contentType.includes('jpeg')) return 'jpg';
+  if (contentType.includes('png')) return 'png';
+  if (contentType.includes('webp')) return 'webp';
+  if (contentType.includes('webm')) return 'webm';
+  if (contentType.includes('mp4')) return 'mp4';
+  if (contentType.includes('mpeg') || contentType.includes('mp3')) return 'mp3';
+  if (contentType.includes('wav')) return 'wav';
+  if (contentType.includes('ogg')) return 'ogg';
+  return fallbackExt;
 }
 
-function postToCloudinaryWithProgress(
-  ticket: CloudinaryTicket,
+async function uploadBlobToSupabaseUploads(
+  folder: StorageFolder,
   blob: Blob,
   fileName: string,
+  contentType: string,
+  fallbackExt: string,
   onProgress?: (pct: number) => void,
 ): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(ticket.cloudName)}/${ticket.resourceType}/upload`;
-    const form = new FormData();
-    form.append('file', blob, fileName);
-    form.append('api_key', ticket.apiKey);
-    form.append('timestamp', String(ticket.timestamp));
-    form.append('signature', ticket.signature);
-    form.append('folder', ticket.folder);
-    if (ticket.transformation) {
-      form.append('transformation', ticket.transformation);
-    }
+  const supabase = await ensureSupabase();
+  onProgress?.(12);
 
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', endpoint);
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable && onProgress) {
-        onProgress(Math.min(99, Math.round((ev.loaded / Math.max(1, ev.total)) * 100)));
-      }
-    };
-    xhr.onload = () => {
-      if (xhr.status < 200 || xhr.status >= 300) {
-        let reason = '';
-        try {
-          const parsedErr = JSON.parse(xhr.responseText) as { error?: { message?: string } };
-          reason = (parsedErr.error?.message || '').trim();
-        } catch {
-          // ignore non-JSON body
-        }
-        reject(new Error(reason ? `Upload Failed: ${reason}` : `Upload Failed (HTTP ${xhr.status}).`));
-        return;
-      }
-      try {
-        const parsed = JSON.parse(xhr.responseText) as { secure_url?: string };
-        const url = (parsed.secure_url || '').trim();
-        if (!url.startsWith('https://res.cloudinary.com/')) {
-          reject(new Error('Upload Failed: Invalid Cloudinary URL returned.'));
-          return;
-        }
-        onProgress?.(100);
-        resolve(url);
-      } catch {
-        reject(new Error('Upload Failed: Could not parse Cloudinary response.'));
-      }
-    };
-    xhr.onerror = () => reject(new Error('Upload Failed: Network error while uploading to Cloudinary.'));
-    xhr.send(form);
-  });
+  const { data: sessionData } = await supabase.auth.getSession();
+  const uid = sessionData.session?.user?.id;
+  if (!uid) {
+    throw new Error('Upload Failed: Please sign in first.');
+  }
+
+  const cleanFolder = normalizeFolder(folder);
+  const ext = resolveFileExtension(fileName, contentType, fallbackExt);
+  const uniqueSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const objectPath = `${cleanFolder}/${uid}/${uniqueSuffix}.${ext}`;
+
+  onProgress?.(45);
+
+  const { error: uploadError } = await supabase.storage
+    .from(SUPABASE_UPLOADS_BUCKET)
+    .upload(objectPath, blob, {
+      contentType,
+      cacheControl: '3600',
+      upsert: false,
+    });
+
+  if (uploadError) {
+    const rawMsg = uploadError.message || 'Storage upload failed.';
+    if (/bucket.*not found/i.test(rawMsg)) {
+      throw new Error(
+        `Upload Failed: Supabase Storage bucket "${SUPABASE_UPLOADS_BUCKET}" not found. Create public bucket "${SUPABASE_UPLOADS_BUCKET}" or run supabase/storage.sql.`,
+      );
+    }
+    throw new Error(rawMsg.startsWith('Upload Failed') ? rawMsg : `Upload Failed: ${rawMsg}`);
+  }
+
+  onProgress?.(90);
+
+  const { data: publicData } = supabase.storage
+    .from(SUPABASE_UPLOADS_BUCKET)
+    .getPublicUrl(objectPath);
+
+  const publicUrl = (publicData?.publicUrl || '').trim();
+  if (!publicUrl.startsWith('https://')) {
+    throw new Error('Upload Failed: Invalid Supabase Storage public URL returned.');
+  }
+
+  onProgress?.(100);
+  return publicUrl;
 }
 
-export async function uploadPhotoToCloudinary(
+export async function uploadPhotoToStorage(
   file: File,
-  folder: CloudinaryFolder = 'starkar/photos',
+  folder: StorageFolder = 'photos',
   onProgress?: (pct: number) => void,
 ): Promise<string> {
   const compressed = await compressPhotoUnder500KB(file);
-  const ticket = await getSignedTicket(folder, 'image');
-  const safeName = file.name.replace(/\.[^.]+$/, '') + '.jpg';
-  return postToCloudinaryWithProgress(ticket, compressed, safeName, onProgress);
+  const safeBase = file.name.replace(/\.[^.]+$/, '') || 'photo';
+  return uploadBlobToSupabaseUploads(
+    folder,
+    compressed,
+    `${safeBase}.jpg`,
+    'image/jpeg',
+    'jpg',
+    onProgress,
+  );
 }
 
-export async function uploadBlobPhotoToCloudinary(
+export async function uploadBlobPhotoToStorage(
   blob: Blob,
-  folder: CloudinaryFolder = 'starkar/photos',
-  fileName = 'capture.jpg',
+  folder: StorageFolder = 'photos',
+  name = 'photo.jpg',
 ): Promise<string> {
-  const asFile = new File([blob], fileName, { type: blob.type || 'image/jpeg' });
-  return uploadPhotoToCloudinary(asFile, folder);
+  const asFile = new File([blob], name, { type: blob.type || 'image/jpeg' });
+  return uploadPhotoToStorage(asFile, folder);
 }
 
-export async function uploadVideoToCloudinary(
+export async function uploadVideoToStorage(
   file: File,
   onProgress?: (pct: number) => void,
   onStatus?: (msg: string) => void,
 ): Promise<string> {
   const compressed = await compressVideoMax720p10MB(file, onStatus);
-  onStatus?.('Uploading Reel to Cloudinary…');
-  const ticket = await getSignedTicket('starkar/videos', 'video');
-  const ext = compressed.type.includes('webm') ? '.webm' : '.mp4';
-  const safeName = file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9._-]/g, '_') + ext;
-  return postToCloudinaryWithProgress(ticket, compressed, safeName, onProgress);
+  onStatus?.('Uploading Reel to Supabase Storage…');
+  const contentType = compressed.type || file.type || 'video/mp4';
+  const ext = contentType.includes('webm') ? 'webm' : 'mp4';
+  const safeBase = file.name.replace(/\.[^.]+$/, '') || 'reel';
+  return uploadBlobToSupabaseUploads(
+    'videos',
+    compressed,
+    `${safeBase}.${ext}`,
+    contentType,
+    ext,
+    onProgress,
+  );
 }
 
-export async function uploadAudioToCloudinary(
+export async function uploadAudioToStorage(
   file: File,
   onProgress?: (pct: number) => void,
 ): Promise<string> {
-  const isAudio =
-    file.type.startsWith('audio/') || /\.(mp3|m4a|wav|aac|ogg)$/i.test(file.name);
-  if (!isAudio) {
-    throw new Error('Please choose a valid audio file (MP3, M4A, WAV).');
+  if (!file.type.startsWith('audio/') && !/\.(mp3|m4a|wav|ogg|aac)$/i.test(file.name)) {
+    throw new Error('Upload Failed: Valid audio file select karein (MP3, M4A, WAV, OGG, AAC).');
   }
   if (file.size > MAX_AUDIO_BYTES) {
-    throw new Error('Audio file must be under 10MB.');
+    throw new Error('Upload Failed: Audio file 10MB se bada hai.');
   }
-  const ticket = await getSignedTicket('starkar/audio', 'video');
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-  return postToCloudinaryWithProgress(ticket, file, safeName, onProgress);
+  const contentType = file.type || 'audio/mpeg';
+  return uploadBlobToSupabaseUploads(
+    'audio',
+    file,
+    file.name || 'track.mp3',
+    contentType,
+    'mp3',
+    onProgress,
+  );
 }

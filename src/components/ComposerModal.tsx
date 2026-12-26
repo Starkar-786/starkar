@@ -65,10 +65,10 @@ import {
 } from '../lib/audioCatalog';
 import { OperationType, db, handleFirestoreError } from '../lib/db';
 import {
-  uploadBlobPhotoToCloudinary,
-  uploadPhotoToCloudinary,
-  uploadVideoToCloudinary,
-} from '../lib/cloudinary';
+  uploadBlobPhotoToStorage,
+  uploadPhotoToStorage,
+  uploadVideoToStorage,
+} from '../lib/storage';
 import { extractHashtags, extractVideoThumbnail, isVideoMedia } from '../lib/media';
 import { invalidateAudioTracksCache } from './ReelMediaPlayer';
 import type { CustomAudioTrack, NavRoute, Reel } from '../lib/types';
@@ -367,7 +367,7 @@ export function ComposerModal({
         setActiveMediaType('video');
         const thumbPromise = extractVideoThumbnail(firstFile);
         const [downloadUrl, rawThumb] = await Promise.all([
-          uploadVideoToCloudinary(
+          uploadVideoToStorage(
             firstFile,
             (pct) => setUploadProgress(pct),
             (msg) => setUploadStatusText(msg),
@@ -378,7 +378,7 @@ export function ComposerModal({
         if (rawThumb) {
           try {
             const thumbBlob = await (await fetch(rawThumb)).blob();
-            resolvedCover = await uploadBlobPhotoToCloudinary(thumbBlob, 'starkar/photos', 'cover.jpg');
+            resolvedCover = await uploadBlobPhotoToStorage(thumbBlob, 'photos', 'cover.jpg');
           } catch {
             resolvedCover = ASSETS.reelNightlife;
           }
@@ -394,10 +394,10 @@ export function ComposerModal({
       } else {
         setActiveMediaType('image');
         setUploadProgress(0);
-        setUploadStatusText('Compressing photos (max 500KB) & uploading to Cloudinary…');
+        setUploadStatusText('Compressing photos (max 500KB) & uploading to Supabase Storage…');
         const results: string[] = [];
         for (let i = 0; i < files.length; i++) {
-          const url = await uploadPhotoToCloudinary(files[i], 'starkar/photos', (pct) => {
+          const url = await uploadPhotoToStorage(files[i], 'photos', (pct) => {
             const overall = Math.round(((i + pct / 100) / files.length) * 100);
             setUploadProgress(overall);
           });
@@ -432,12 +432,12 @@ export function ComposerModal({
     try {
       setUploadProgress(0);
       setUploadStatusText('Compressing cover (max 500KB)…');
-      const uploadedUrl = await uploadPhotoToCloudinary(file, 'starkar/photos', (pct) =>
+      const uploadedUrl = await uploadPhotoToStorage(file, 'starkar/photos', (pct) =>
         setUploadProgress(pct),
       );
       setCoverUrl(uploadedUrl);
       setUploadProgress(null);
-      flashNotice('Reel cover uploaded to Cloudinary.');
+      flashNotice('Reel cover uploaded to Supabase Storage.');
     } catch (err) {
       setUploadProgress(null);
       const rawMsg = err instanceof Error ? err.message : 'Unable to upload cover.';
@@ -459,8 +459,8 @@ export function ComposerModal({
             if (!blob) return;
             try {
               setUploadProgress(10);
-              setUploadStatusText('Uploading capture to Cloudinary…');
-              const cloudUrl = await uploadBlobPhotoToCloudinary(blob, 'starkar/photos', 'capture.jpg');
+              setUploadStatusText('Uploading capture to Supabase Storage…');
+              const cloudUrl = await uploadBlobPhotoToStorage(blob, 'starkar/photos', 'capture.jpg');
               setUploadedLibrary((prev) =>
                 [{ url: cloudUrl, mediaType: 'image' as const, coverUrl: cloudUrl }, ...prev].slice(0, 24),
               );

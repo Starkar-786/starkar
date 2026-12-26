@@ -38,7 +38,7 @@ import {
 } from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
 import { db } from '../lib/db';
-import { uploadPhotoToCloudinary } from '../lib/cloudinary';
+import { uploadPhotoToStorage } from '../lib/storage';
 import { formatCompactNumber } from '../lib/media';
 import { resolveMonetizationConfig } from '../lib/monetization';
 import type { AppSettings, MonetizationRequest, NavRoute, Post, Reel, Story } from '../lib/types';
@@ -759,7 +759,7 @@ export function CreatorStudioView({ initialTab = 'home', onBack, onNavigate }: C
                     const f = e.target.files?.[0];
                     if (f) {
                       try {
-                        setPayoutQrDraft(await uploadPhotoToCloudinary(f, 'starkar/qr'));
+                        setPayoutQrDraft(await uploadPhotoToStorage(f, 'starkar/qr'));
                       } catch {
                         // silent fallback notification handled by user retrying
                       }

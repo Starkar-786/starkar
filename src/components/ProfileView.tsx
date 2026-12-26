@@ -50,7 +50,7 @@ import {
 } from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
 import { OperationType, db, handleFirestoreError } from '../lib/db';
-import { uploadPhotoToCloudinary } from '../lib/cloudinary';
+import { uploadPhotoToStorage } from '../lib/storage';
 import { formatCompactNumber, isVideoMedia, sanitizeUsername } from '../lib/media';
 import type { NavRoute, Post, PublicProfile, Reel } from '../lib/types';
 import { Avatar, GoldenStarBadge, GoldenStarSvg } from './BrandMark';
@@ -1105,7 +1105,7 @@ export function ProfileView({
                       e.target.value = '';
                       if (!f) return;
                       try {
-                        setEditAvatar(await uploadPhotoToCloudinary(f, 'starkar/avatars'));
+                        setEditAvatar(await uploadPhotoToStorage(f, 'starkar/avatars'));
                       } catch (err) {
                         showToast(err instanceof Error ? err.message : 'Avatar upload failed.');
                       }
@@ -1124,7 +1124,7 @@ export function ProfileView({
                       e.target.value = '';
                       if (!f) return;
                       try {
-                        setEditCover(await uploadPhotoToCloudinary(f, 'starkar/photos'));
+                        setEditCover(await uploadPhotoToStorage(f, 'starkar/photos'));
                       } catch (err) {
                         showToast(err instanceof Error ? err.message : 'Cover upload failed.');
                       }
@@ -1302,7 +1302,7 @@ export function ProfileView({
                         e.target.value = '';
                         if (!f) return;
                         try {
-                          setEditPayoutQr(await uploadPhotoToCloudinary(f, 'starkar/qr'));
+                          setEditPayoutQr(await uploadPhotoToStorage(f, 'starkar/qr'));
                         } catch (err) {
                           showToast(err instanceof Error ? err.message : 'QR upload failed.');
                         }

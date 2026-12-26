@@ -1,5 +1,4 @@
 import express from 'express';
-import crypto from 'crypto';
 import dotenv from 'dotenv';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
@@ -148,11 +147,6 @@ app.get('/api/health', (_req, res) => {
     service: 'starkar-api',
     integrations: {
       geminiAi: hasGeminiKey(),
-      cloudinary: Boolean(
-        process.env.CLOUDINARY_CLOUD_NAME &&
-          process.env.CLOUDINARY_API_KEY &&
-          process.env.CLOUDINARY_API_SECRET,
-      ),
       supabase: Boolean(sb.url && sb.anonKey && !sb.error),
     },
   });
@@ -170,76 +164,6 @@ app.get('/api/supabase/config', (_req, res) => {
     });
   }
   return res.json({ configured: true, url: sb.url, anonKey: sb.anonKey });
-});
-
-// ─── Cloudinary Signed Upload Ticket (Server-Side Secret Only) ────────────
-const cloudinarySignSchema = z.object({
-  resourceType: z.enum(['image', 'video']),
-  folder: z.enum([
-    'starkar/photos',
-    'starkar/videos',
-    'starkar/audio',
-    'starkar/avatars',
-    'starkar/qr',
-    'starkar/receipts',
-  ]),
-});
-
-app.post('/api/cloudinary/signature', requireAuth, (req: AuthRequest, res) => {
-  const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
-  const apiKey = (process.env.CLOUDINARY_API_KEY || '').trim();
-  const apiSecret = (process.env.CLOUDINARY_API_SECRET || '').trim();
-
-  if (!cloudName || !apiKey || !apiSecret) {
-    return res.status(503).json({
-      configured: false,
-      error:
-        'Cloudinary is not configured yet. Please add CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in Settings > Secrets.',
-    });
-  }
-
-  const parsed = cloudinarySignSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: 'Invalid upload request parameters.' });
-  }
-
-  const { folder, resourceType } = parsed.data;
-  const requiresVideoEndpoint = folder === 'starkar/videos' || folder === 'starkar/audio';
-  if ((requiresVideoEndpoint && resourceType !== 'video') || (!requiresVideoEndpoint && resourceType !== 'image')) {
-    return res.status(400).json({ error: 'Invalid resource type for upload folder.' });
-  }
-  const timestamp = Math.floor(Date.now() / 1000);
-  // Enforce max resolution server-side on Cloudinary too
-  const paramsToSign: Record<string, string | number> = {
-    folder,
-    timestamp,
-  };
-  if (folder === 'starkar/videos') {
-    paramsToSign.transformation = 'c_limit,w_1280,h_720,q_auto';
-  } else if (resourceType === 'image') {
-    paramsToSign.transformation = 'c_limit,w_1280,h_1280,q_auto';
-  }
-
-  const signatureBase = Object.keys(paramsToSign)
-    .sort()
-    .map((key) => `${key}=${paramsToSign[key]}`)
-    .join('&');
-
-  const signature = crypto
-    .createHash('sha1')
-    .update(`${signatureBase}${apiSecret}`)
-    .digest('hex');
-
-  return res.json({
-    configured: true,
-    cloudName,
-    apiKey,
-    timestamp,
-    signature,
-    folder,
-    resourceType,
-    transformation: paramsToSign.transformation || null,
-  });
 });
 
 // ─── AI Caption Suggestions ───────────────────────────────────────────────
