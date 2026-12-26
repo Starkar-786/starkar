@@ -298,12 +298,17 @@ async function getSignedTicket(
     method: 'POST',
     body: JSON.stringify({ folder, resourceType }),
   });
+  if (res.status === 404) {
+    throw new Error(
+      'Upload Failed: Server upload signing API is unavailable on static GitHub Pages. Please upload from the AI Studio / Node server URL.',
+    );
+  }
   const data = (await res.json().catch(() => ({}))) as Partial<CloudinaryTicket>;
   if (!res.ok || !data.configured || !data.signature || !data.cloudName || !data.apiKey) {
-    throw new Error(
+    const rawMsg =
       data.error ||
-        'Cloudinary is not configured. Add CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in Settings > Secrets.',
-    );
+      'Cloudinary is not configured. Add CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in Settings > Secrets.';
+    throw new Error(rawMsg.startsWith('Upload Failed') ? rawMsg : `Upload Failed: ${rawMsg}`);
   }
   return data as CloudinaryTicket;
 }

@@ -115,7 +115,17 @@ create policy "Authenticated insert own or admin"
       or collection like 'stories/%'
       or collection like 'conversations%'
       or collection like 'notifications%'
-      or collection in ('follows', 'reports', 'transactions', 'monetization_requests', 'golden_star_applications')
+      or collection like 'world_rooms%'
+      or collection in (
+        'follows',
+        'presence',
+        'profile_views',
+        'world_requests',
+        'reports',
+        'transactions',
+        'monetization_requests',
+        'golden_star_applications'
+      )
     )
   );
 
@@ -129,11 +139,12 @@ create policy "Authenticated update own or admin"
       public.is_starkar_admin()
       or owner_id is null
       or owner_id = auth.uid()::text
-      or collection in ('posts', 'reels', 'stories', 'profiles', 'users', 'follows', 'conversations', 'notifications')
+      or collection in ('posts', 'reels', 'stories', 'profiles', 'users', 'follows', 'conversations', 'notifications', 'presence', 'profile_views', 'world_requests', 'world_rooms')
       or collection like 'posts/%'
       or collection like 'reels/%'
       or collection like 'stories/%'
       or collection like 'conversations/%'
+      or collection like 'world_rooms/%'
     )
   )
   with check (
@@ -152,7 +163,9 @@ create policy "Authenticated delete own or admin"
       or collection like 'posts/%'
       or collection like 'reels/%'
       or collection like 'stories/%'
-      or collection in ('follows', 'notifications')
+      or collection like 'conversations/%'
+      or collection like 'world_rooms/%'
+      or collection in ('follows', 'notifications', 'presence', 'world_requests', 'world_rooms')
     )
   );
 

@@ -440,7 +440,8 @@ export function ComposerModal({
       flashNotice('Reel cover uploaded to Cloudinary.');
     } catch (err) {
       setUploadProgress(null);
-      setError(err instanceof Error ? err.message : 'Unable to upload cover.');
+      const rawMsg = err instanceof Error ? err.message : 'Unable to upload cover.';
+      setError(rawMsg.startsWith('Upload Failed') ? rawMsg : `Upload Failed: ${rawMsg}`);
     }
   };
 

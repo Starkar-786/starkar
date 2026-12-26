@@ -113,28 +113,37 @@ function isPlaceholderSupabaseUrl(url: string): boolean {
   return !/^https:\/\/[a-z0-9-]{20,}\.supabase\.co\/?$/i.test(url);
 }
 
+function cleanSecretString(val: string | undefined): string {
+  let v = (val || '').trim();
+  if (
+    (v.startsWith('"') && v.endsWith('"')) ||
+    (v.startsWith("'") && v.endsWith("'"))
+  ) {
+    v = v.slice(1, -1).trim();
+  }
+  return v;
+}
+
 function getPublicSupabaseConfig(): { url: string; anonKey: string; error?: string } {
-  const url = (
-    process.env.VITE_SUPABASE_URL ||
-    process.env.SUPABASE_URL ||
-    ''
-  ).trim();
+  const url = cleanSecretString(
+    process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL,
+  ).replace(/\/+$/, '');
   const rawAnonCandidates = [
     process.env.VITE_SUPABASE_ANON_KEY,
     process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
     process.env.SUPABASE_ANON_KEY,
     process.env.SUPABASE_PUBLISHABLE_KEY,
   ];
-  const anonKey = (
+  const anonKey = cleanSecretString(
     rawAnonCandidates.find((val) => {
-      const trimmed = (val || '').trim();
+      const trimmed = cleanSecretString(val);
       return trimmed.length > 0 && !isSupabaseSecretKey(trimmed);
-    }) || ''
-  ).trim();
+    }),
+  );
 
   const onlySecretProvided =
     !anonKey &&
-    rawAnonCandidates.some((val) => isSupabaseSecretKey((val || '').trim()));
+    rawAnonCandidates.some((val) => isSupabaseSecretKey(cleanSecretString(val)));
 
   if (!url || isPlaceholderSupabaseUrl(url)) {
     return {

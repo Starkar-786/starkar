@@ -204,6 +204,14 @@ export function AuthFlow() {
       setGoogleFallback('none');
       return 'Too many attempts. Please wait a moment and try again.';
     }
+    if (/invalid api key|apikey/i.test(rawMsg)) {
+      setGoogleFallback('none');
+      return 'Invalid Supabase API key. Check that VITE_SUPABASE_ANON_KEY in Secrets matches your Supabase Project Publishable/Anon Key (not sb_secret_).';
+    }
+    if (/failed to fetch|networkerror|load failed|enotfound/i.test(rawMsg)) {
+      setGoogleFallback('none');
+      return 'Unable to reach Supabase (Failed to fetch). Check your internet connection and verify VITE_SUPABASE_URL matches your exact 20-character Supabase Project URL.';
+    }
     if (/unsupported provider|provider is not enabled/i.test(rawMsg)) {
       setGoogleFallback('none');
       return 'Supabase me Google Login abhi OFF hai. Supabase Dashboard -> Authentication -> Providers -> Google ko ON karein, ya Email/Password se login karein.';

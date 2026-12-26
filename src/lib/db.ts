@@ -690,6 +690,13 @@ export async function deleteDoc(ref: DocumentReference): Promise<void> {
     .eq('collection', ref.collection)
     .eq('id', ref.id);
   if (error) throw new Error(error.message);
+  if (ref.collection === 'profiles') {
+    try {
+      await sb.from('profiles').delete().eq('id', ref.id);
+    } catch {
+      // Non-blocking mirror delete
+    }
+  }
   notifyCollectionChange(ref.collection);
 }
 

@@ -3,14 +3,16 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
-export default defineConfig(({ command }) => {
-  const basePath = process.env.VITE_BASE_PATH ?? (command === 'build' ? '/starkar/' : './');
+export default defineConfig(({ command, mode }) => {
+  const env = loadEnv(mode, rootDir, 'VITE_');
+  const basePath = env.VITE_BASE_PATH || process.env.VITE_BASE_PATH || (command === 'build' ? '/starkar/' : './');
   return {
     base: basePath,
+    envPrefix: 'VITE_',
     plugins: [
       react(),
       tailwindcss(),
