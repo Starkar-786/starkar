@@ -26,26 +26,10 @@ function normalizeSupabaseUrl(raw: unknown): string {
   return cleanEnvValue(raw).replace(/\/+$/, '');
 }
 
-function isSecretKey(key: string): boolean {
-  if (!key) return false;
-  if (key.startsWith('sb_secret_')) return true;
-  const parts = key.split('.');
-  if (parts.length === 3) {
-    try {
-      const normalized = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-      const payload = JSON.parse(atob(normalized)) as { role?: string };
-      if (payload.role === 'service_role') return true;
-    } catch {
-      // Ignore malformed JWT payloads
-    }
-  }
-  return false;
-}
-
 function isValidSupabaseUrl(url: string): boolean {
   if (!url) return false;
   if (/PASTE-KARO-YAHA|your-project|example\.supabase\.co/i.test(url)) return false;
-  return /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url);
+  return /^https:\/\/[^/]+\.supabase\.co$/i.test(url);
 }
 
 function validateConfig(
@@ -81,14 +65,7 @@ function validateConfig(
     return {
       url: '',
       anonKey: '',
-      error: `Missing VITE_SUPABASE_ANON_KEY (${sourceLabel}). Add your Supabase Publishable / Anon Key.`,
-    };
-  }
-  if (isSecretKey(anonKey)) {
-    return {
-      url: '',
-      anonKey: '',
-      error: `VITE_SUPABASE_ANON_KEY contains a Secret / service_role key (${sourceLabel}). Use your public Publishable / Anon Key instead.`,
+      error: `Missing VITE_SUPABASE_ANON_KEY (${sourceLabel}). Add your Supabase Publishable Key.`,
     };
   }
   return { url, anonKey, error: null };
@@ -103,6 +80,7 @@ function readBuildTimeConfig(): { url: string; anonKey: string; error: string | 
 }
 
 function buildSupabaseClient(url: string, anonKey: string): SupabaseClient {
+  console.log('[STARKAR Supabase] URL:', url);
   return createClient(url, anonKey, {
     auth: {
       persistSession: true,

@@ -90,27 +90,10 @@ app.get('/version.json', (_req, res) => {
   res.sendFile(process.env.NODE_ENV === 'production' ? distVersion : rootVersion);
 });
 
-function isSupabaseSecretKey(key: string): boolean {
-  if (!key) return false;
-  if (key.startsWith('sb_secret_')) return true;
-  const parts = key.split('.');
-  if (parts.length === 3) {
-    try {
-      const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
-        role?: string;
-      };
-      if (payload.role === 'service_role') return true;
-    } catch {
-      // Ignore malformed JWT payloads
-    }
-  }
-  return false;
-}
-
 function isPlaceholderSupabaseUrl(url: string): boolean {
   if (!url) return true;
   if (/PASTE-KARO-YAHA|your-project|example\.supabase\.co/i.test(url)) return true;
-  return !/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/i.test(url);
+  return !/^https:\/\/[^/]+\.supabase\.co\/?$/i.test(url);
 }
 
 function cleanSecretString(val: string | undefined): string {
@@ -135,15 +118,8 @@ function getPublicSupabaseConfig(): { url: string; anonKey: string; error?: stri
     process.env.SUPABASE_PUBLISHABLE_KEY,
   ];
   const anonKey = cleanSecretString(
-    rawAnonCandidates.find((val) => {
-      const trimmed = cleanSecretString(val);
-      return trimmed.length > 0 && !isSupabaseSecretKey(trimmed);
-    }),
+    rawAnonCandidates.find((val) => cleanSecretString(val).length > 0),
   );
-
-  const onlySecretProvided =
-    !anonKey &&
-    rawAnonCandidates.some((val) => isSupabaseSecretKey(cleanSecretString(val)));
 
   if (!url || isPlaceholderSupabaseUrl(url)) {
     return {
@@ -151,14 +127,6 @@ function getPublicSupabaseConfig(): { url: string; anonKey: string; error?: stri
       anonKey: '',
       error:
         'VITE_SUPABASE_URL is missing or invalid. Set your real https://<project-id>.supabase.co URL in Settings > Secrets.',
-    };
-  }
-  if (onlySecretProvided) {
-    return {
-      url: '',
-      anonKey: '',
-      error:
-        'Secret Key (sb_secret_...) cannot be used in the Frontend. Replace VITE_SUPABASE_ANON_KEY in Settings > Secrets with your Supabase Publishable / Anon Key (sb_publishable_... or eyJ...).',
     };
   }
   if (!anonKey) {

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'starkar-v9';
+const CACHE_NAME = 'starkar-v10';
 const PRECACHE_URLS = [
   './',
   './index.html',

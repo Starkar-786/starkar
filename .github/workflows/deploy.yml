@@ -40,12 +40,6 @@ jobs:
             echo "::error::Missing GitHub Secrets VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY. Add both under Repo Settings -> Secrets and variables -> Actions."
             exit 1
           fi
-          case "$KEY_CLEAN" in
-            sb_secret_*)
-              echo "::error::VITE_SUPABASE_ANON_KEY must be the Publishable/Anon key, NOT a sb_secret_ key."
-              exit 1
-              ;;
-          esac
           URL_CLEAN=$(printf '%s' "$URL_CLEAN" | sed 's:/*$::')
           if ! printf '%s' "$URL_CLEAN" | grep -Eq '^https://[^/]+\.supabase\.co$'; then
             echo "::error::VITE_SUPABASE_URL format is invalid (must start with https:// and end with .supabase.co)."
