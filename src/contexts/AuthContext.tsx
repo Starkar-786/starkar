@@ -413,8 +413,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               setProfileLoadError(
                 /failed to fetch|enotfound|network/i.test(msg)
                   ? `Supabase se connect nahi ho paya (${msg}). VITE_SUPABASE_URL aur internet connection check karein.`
-                  : /app_documents|profiles|schema cache|does not exist/i.test(msg)
-                    ? 'Supabase table "app_documents" / "profiles" abhi create nahi hui hai. Supabase Dashboard -> SQL Editor me supabase/schema.sql run karein, phir Retry dabayein.'
+                  : /could not find the table|relation .* does not exist|pgrst205|42p01/i.test(msg)
+                    ? 'Supabase table "app_documents" abhi create nahi hui hai. Supabase Dashboard -> SQL Editor me supabase/schema.sql run karein, phir Retry dabayein.'
                     : msg || 'Unable to save user profile to Supabase.',
               );
               setProfileLoaded(true);
@@ -431,7 +431,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProfileLoadError(
           /failed to fetch|enotfound|network/i.test(msg)
             ? `Supabase se connect nahi ho paya (${msg}). VITE_SUPABASE_URL aur internet connection check karein.`
-            : /app_documents|schema cache|does not exist/i.test(msg)
+            : /could not find the table|relation .* does not exist|pgrst205|42p01/i.test(msg)
               ? 'Supabase table "app_documents" abhi create nahi hui hai. Supabase Dashboard -> SQL Editor me supabase/schema.sql run karein, phir Retry dabayein.'
               : msg || 'Unable to load profile from Supabase.',
         );

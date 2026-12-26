@@ -508,9 +508,15 @@ export async function getDoc<T = DocumentData>(
     .select('collection,id,data,owner_id,created_at,updated_at')
     .eq('collection', ref.collection)
     .eq('id', ref.id)
-    .maybeSingle();
-  if (error) throw new Error(error.message);
-  return rowToDocSnap<T>(ref, (data as RawRow | null) ?? null);
+    .limit(1);
+  if (error) {
+    if (error.code === 'PGRST116') {
+      return rowToDocSnap<T>(ref, null);
+    }
+    throw new Error(error.message);
+  }
+  const row = Array.isArray(data) ? ((data[0] as RawRow | undefined) ?? null) : ((data as RawRow | null) ?? null);
+  return rowToDocSnap<T>(ref, row);
 }
 
 export const getDocFromServer = getDoc;
@@ -606,10 +612,15 @@ export async function setDoc(
       .select('data,created_at')
       .eq('collection', ref.collection)
       .eq('id', ref.id)
-      .maybeSingle();
-    if (existing.error) throw new Error(existing.error.message);
-    const base = ((existing.data?.data as Record<string, unknown>) || {});
-    if (existing.data?.created_at) createdAt = existing.data.created_at as string;
+      .limit(1);
+    if (existing.error && existing.error.code !== 'PGRST116') {
+      throw new Error(existing.error.message);
+    }
+    const existingRow = Array.isArray(existing.data)
+      ? (existing.data[0] as { data?: Record<string, unknown>; created_at?: string } | undefined)
+      : (existing.data as { data?: Record<string, unknown>; created_at?: string } | null);
+    const base = existingRow?.data || {};
+    if (existingRow?.created_at) createdAt = existingRow.created_at;
     nextData = applyPatchToObject(base, rawData, nowIso);
   } else {
     nextData = applyPatchToObject({}, rawData, nowIso);
@@ -647,13 +658,18 @@ export async function updateDoc(
     .select('data,owner_id,created_at')
     .eq('collection', ref.collection)
     .eq('id', ref.id)
-    .maybeSingle();
-  if (existing.error) throw new Error(existing.error.message);
-  const base = ((existing.data?.data as Record<string, unknown>) || {});
+    .limit(1);
+  if (existing.error && existing.error.code !== 'PGRST116') {
+    throw new Error(existing.error.message);
+  }
+  const existingRow = Array.isArray(existing.data)
+    ? (existing.data[0] as { data?: Record<string, unknown>; owner_id?: string | null; created_at?: string } | undefined)
+    : (existing.data as { data?: Record<string, unknown>; owner_id?: string | null; created_at?: string } | null);
+  const base = existingRow?.data || {};
   const nextData = applyPatchToObject(base, patch, nowIso);
   assertNoForbiddenMediaUrls(ref.collection, nextData);
-  const ownerId = (existing.data?.owner_id as string | null) ?? (await inferOwnerId(nextData));
-  const createdAt = (existing.data?.created_at as string | undefined) || nowIso;
+  const ownerId = existingRow?.owner_id ?? (await inferOwnerId(nextData));
+  const createdAt = existingRow?.created_at || nowIso;
 
   const { error } = await sb.from(TABLE).upsert(
     {
