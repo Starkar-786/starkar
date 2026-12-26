@@ -210,7 +210,7 @@ export function AuthFlow() {
     }
     if (/failed to fetch|networkerror|load failed|enotfound/i.test(rawMsg)) {
       setGoogleFallback('none');
-      return 'Unable to reach Supabase (Failed to fetch). Check your internet connection and verify VITE_SUPABASE_URL matches your exact 20-character Supabase Project URL.';
+      return 'Unable to reach Supabase (Failed to fetch). Check your internet connection and verify VITE_SUPABASE_URL in Secrets.';
     }
     if (/unsupported provider|provider is not enabled/i.test(rawMsg)) {
       setGoogleFallback('none');

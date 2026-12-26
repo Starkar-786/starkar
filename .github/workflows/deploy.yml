@@ -46,8 +46,9 @@ jobs:
               exit 1
               ;;
           esac
-          if ! printf '%s' "$URL_CLEAN" | grep -Eq '^https://[a-zA-Z0-9-]{20,}\.supabase\.co/?$'; then
-            echo "::error::VITE_SUPABASE_URL format is invalid (must be https://<20-char-project-id>.supabase.co)."
+          URL_CLEAN=$(printf '%s' "$URL_CLEAN" | sed 's:/*$::')
+          if ! printf '%s' "$URL_CLEAN" | grep -Eq '^https://[^/]+\.supabase\.co$'; then
+            echo "::error::VITE_SUPABASE_URL format is invalid (must start with https:// and end with .supabase.co)."
             exit 1
           fi
           {

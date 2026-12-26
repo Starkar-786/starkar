@@ -110,7 +110,7 @@ function isSupabaseSecretKey(key: string): boolean {
 function isPlaceholderSupabaseUrl(url: string): boolean {
   if (!url) return true;
   if (/PASTE-KARO-YAHA|your-project|example\.supabase\.co/i.test(url)) return true;
-  return !/^https:\/\/[a-z0-9-]{20,}\.supabase\.co\/?$/i.test(url);
+  return !/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/i.test(url);
 }
 
 function cleanSecretString(val: string | undefined): string {

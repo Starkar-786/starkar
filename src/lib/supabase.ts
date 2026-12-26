@@ -45,7 +45,7 @@ function isSecretKey(key: string): boolean {
 function isValidSupabaseUrl(url: string): boolean {
   if (!url) return false;
   if (/PASTE-KARO-YAHA|your-project|example\.supabase\.co/i.test(url)) return false;
-  return /^https:\/\/[a-z0-9-]{20,}\.supabase\.co$/i.test(url);
+  return /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url);
 }
 
 function validateConfig(
@@ -67,14 +67,14 @@ function validateConfig(
     return {
       url: '',
       anonKey: '',
-      error: `Missing VITE_SUPABASE_URL (${sourceLabel}). Set your https://<20-char-project-id>.supabase.co URL.`,
+      error: `Missing VITE_SUPABASE_URL (${sourceLabel}). URL must start with https:// and end with .supabase.co.`,
     };
   }
   if (!isValidSupabaseUrl(url)) {
     return {
       url: '',
       anonKey: '',
-      error: `Invalid VITE_SUPABASE_URL "${url}" (${sourceLabel}). Supabase project URL must be https://<20-char-project-id>.supabase.co (check for typos in project ID).`,
+      error: `Invalid VITE_SUPABASE_URL "${url}" (${sourceLabel}). URL must start with https:// and end with .supabase.co.`,
     };
   }
   if (!anonKey) {
