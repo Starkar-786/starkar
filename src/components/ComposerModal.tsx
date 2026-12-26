@@ -19,6 +19,7 @@ import {
   LayoutGrid,
   Link2,
   ListFilter,
+  Loader2,
   MapPin,
   MessageSquareText,
   Music2,
@@ -63,7 +64,8 @@ import {
   stopAudioPreview,
   type AudioTrackItem,
 } from '../lib/audioCatalog';
-import { OperationType, db, handleFirestoreError } from '../lib/db';
+import { db } from '../lib/db';
+import { createStoryRecord } from '../lib/stories';
 import {
   uploadBlobPhotoToStorage,
   uploadPhotoToStorage,
@@ -79,7 +81,7 @@ type CreatorStep = 'gallery' | 'camera' | 'details';
 interface ComposerModalProps {
   initialMode?: 'post' | 'story' | 'reel';
   onClose: () => void;
-  onCreated?: () => void;
+  onCreated?: (createdMode: 'post' | 'story' | 'reel') => void;
   onNavigate?: (route: NavRoute) => void;
 }
 
@@ -196,7 +198,9 @@ export function ComposerModal({
   const [aiTone, setAiTone] = useState<'luxury' | 'minimal' | 'poetic' | 'bold'>('luxury');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [errorToast, setErrorToast] = useState('');
   const [notice, setNotice] = useState('');
+  const errorToastTimerRef = useRef<number | null>(null);
 
   // Load real Reel drafts from Firestore
   useEffect(() => {
@@ -333,6 +337,16 @@ export function ComposerModal({
   const flashNotice = (msg: string) => {
     setNotice(msg);
     setTimeout(() => setNotice(''), 2800);
+  };
+
+  const flashError = (msg: string) => {
+    const clean = (msg || 'Unable to save content.').trim();
+    setError(clean);
+    setErrorToast(clean);
+    if (errorToastTimerRef.current) {
+      window.clearTimeout(errorToastTimerRef.current);
+    }
+    errorToastTimerRef.current = window.setTimeout(() => setErrorToast(''), 5500);
   };
 
   const handleModeSwitch = (next: CreatorMode) => {
@@ -601,7 +615,9 @@ export function ComposerModal({
   };
 
   const handlePublish = async (asDraft = false) => {
+    if (submitting) return;
     setError('');
+    setErrorToast('');
     setSubmitting(true);
     try {
       if (mode === 'post') {
@@ -650,9 +666,7 @@ export function ComposerModal({
           selectedAudioTrackObj || resolveCatalogTrack(undefined, selectedAudio, customTracks);
         const directAudioUrl = (matchedTrack?.audioUrl || '').trim();
         if (directAudioUrl && !isValidRemoteAudioUrl(directAudioUrl)) {
-          setError('Song URL invalid');
-          setSubmitting(false);
-          return;
+          throw new Error('Song URL invalid');
         }
         const payload = {
           caption: caption.trim().slice(0, 1000),
@@ -703,31 +717,46 @@ export function ComposerModal({
         }
       } else if (mode === 'story') {
         const expires = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+        const resolvedMediaUrl = (mediaUrls[0] || coverUrl || '').trim();
+        const looksLikeVideo =
+          activeMediaType === 'video' || isVideoMedia(resolvedMediaUrl);
         const finalStoryType =
           storyType === 'text'
             ? 'text'
             : storyType === 'poll'
               ? 'poll'
-              : activeMediaType === 'video'
+              : looksLikeVideo
                 ? 'video'
                 : 'photo';
+
+        if (finalStoryType === 'text' && !caption.trim()) {
+          throw new Error('Please write something for your story before sharing.');
+        }
+        if (finalStoryType === 'poll' && !pollQuestion.trim()) {
+          throw new Error('Please enter a poll question before sharing.');
+        }
+        if ((finalStoryType === 'photo' || finalStoryType === 'video') && !resolvedMediaUrl && !caption.trim()) {
+          throw new Error('Please select a photo/video or write a caption before sharing.');
+        }
+
         const matchedStoryTrack =
           selectedAudioTrackObj || resolveCatalogTrack(undefined, selectedAudio, customTracks);
         const directStoryAudioUrl = (matchedStoryTrack?.audioUrl || '').trim();
         if (directStoryAudioUrl && !isValidRemoteAudioUrl(directStoryAudioUrl)) {
-          setError('Song URL invalid');
-          setSubmitting(false);
-          return;
+          throw new Error('Song URL invalid');
         }
-        await addDoc(collection(db, 'stories'), {
+
+        await createStoryRecord({
           authorId: profile.uid,
           authorUsername: profile.username,
           authorDisplayName: profile.displayName,
           authorAvatarUrl: profile.avatarUrl || '',
           authorIsGoldenStar: Boolean(profile.isGoldenStar),
           storyType: finalStoryType,
+          caption: caption.trim().slice(0, 280),
           textContent: caption.trim().slice(0, 280),
-          mediaUrl: finalStoryType === 'text' ? '' : mediaUrls[0] || '',
+          mediaUrl: finalStoryType === 'text' ? '' : resolvedMediaUrl,
+          mediaType: looksLikeVideo ? 'video' : 'image',
           audioTrack: selectedAudio.trim().slice(0, 100),
           audioUrl: directStoryAudioUrl.slice(0, 2000),
           durationSeconds: Math.min(40, Math.max(5, Number(durationSeconds) || 15)),
@@ -741,23 +770,23 @@ export function ComposerModal({
                 ]
               : [],
           closeFriendsOnly,
-          viewersCount: 0,
           expiresAt: expires,
-          createdAt: serverTimestamp(),
         });
       }
       stopAudioPreview();
-      onCreated?.();
+      const publishedMode: 'post' | 'story' | 'reel' =
+        mode === 'story' ? 'story' : mode === 'reel' ? 'reel' : 'post';
+      onCreated?.(publishedMode);
       onClose();
     } catch (err) {
-      if (err instanceof Error && err.message.includes('permission')) {
-        handleFirestoreError(
-          err,
-          OperationType.CREATE,
-          mode === 'post' ? 'posts' : mode === 'reel' ? 'reels' : 'stories',
-        );
-      }
-      setError(err instanceof Error ? err.message : 'Unable to save content.');
+      console.error('Composer publish failed:', err);
+      const realReason =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string'
+            ? err
+            : 'Unable to save content.';
+      flashError(realReason);
     } finally {
       setSubmitting(false);
     }
@@ -827,6 +856,31 @@ export function ComposerModal({
             <div className="w-full max-w-xs bg-neutral-800 rounded-full h-2 overflow-hidden border border-white/10">
               <div className="bg-[#C9A24B] h-full transition-all duration-200" style={{ width: `${uploadProgress}%` }} />
             </div>
+          </div>
+        )}
+        {submitting && (
+          <div className="absolute inset-0 z-50 bg-black/70 backdrop-blur-xs flex flex-col items-center justify-center gap-3 p-6">
+            <Loader2 className="w-8 h-8 text-[#E7C97A] animate-spin" />
+            <p className="text-sm font-semibold text-white">
+              {mode === 'story' ? 'Sharing story…' : mode === 'reel' ? 'Sharing reel…' : 'Sharing post…'}
+            </p>
+          </div>
+        )}
+        {errorToast && (
+          <div
+            role="alert"
+            className="absolute top-14 left-3 right-3 z-[60] px-3.5 py-2.5 rounded-xl bg-red-600 text-white text-xs font-medium shadow-2xl border border-red-300/40 flex items-start gap-2"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="flex-1 break-words">{errorToast}</span>
+            <button
+              type="button"
+              onClick={() => setErrorToast('')}
+              aria-label="Dismiss error toast"
+              className="text-white/80 hover:text-white shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
         {notice && (
@@ -1299,11 +1353,18 @@ export function ComposerModal({
                   {storyType === 'text' ? (
                     <button
                       type="button"
-                      onClick={() => handlePublish(false)}
+                      onClick={() => void handlePublish(false)}
                       disabled={submitting}
-                      className="w-20 h-20 rounded-full border-4 border-white bg-[#C9A24B] text-[#09090B] flex items-center justify-center font-semibold text-xs shadow-2xl"
+                      className="w-20 h-20 rounded-full border-4 border-white bg-[#C9A24B] text-[#09090B] flex flex-col items-center justify-center gap-0.5 font-semibold text-xs shadow-2xl disabled:opacity-70"
                     >
-                      {submitting ? '…' : 'Share'}
+                      {submitting ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span className="text-[10px]">Loading</span>
+                        </>
+                      ) : (
+                        'Share'
+                      )}
                     </button>
                   ) : (
                     <button
@@ -1790,10 +1851,17 @@ export function ComposerModal({
               <button
                 type="button"
                 disabled={submitting}
-                onClick={() => handlePublish(false)}
-                className="flex-1 py-3 rounded-xl gold-gradient-bg text-[#09090B] text-sm font-semibold hover:opacity-95 disabled:opacity-60"
+                onClick={() => void handlePublish(false)}
+                className="flex-1 py-3 rounded-xl gold-gradient-bg text-[#09090B] text-sm font-semibold hover:opacity-95 disabled:opacity-60 inline-flex items-center justify-center gap-2"
               >
-                {submitting ? 'Sharing…' : scheduledFor && mode === 'post' ? 'Schedule' : 'Share'}
+                {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>
+                  {submitting
+                    ? 'Sharing…'
+                    : scheduledFor && mode === 'post'
+                      ? 'Schedule'
+                      : 'Share'}
+                </span>
               </button>
             </div>
           </div>

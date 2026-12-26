@@ -29,6 +29,7 @@ import {
 } from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
 import { db } from '../lib/db';
+import { createStoryRecord } from '../lib/stories';
 import type { PublicProfile } from '../lib/types';
 import { Avatar } from './BrandMark';
 
@@ -285,25 +286,27 @@ export function ShareSheetModal({
       const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
       const textContent = `${item.kind === 'reel' ? 'Reel' : 'Post'} by @${item.authorUsername}${item.caption ? ` — ${item.caption}` : ''}`.slice(0, 275);
 
-      await addDoc(collection(db, 'stories'), {
+      await createStoryRecord({
         authorId: profile.uid,
         authorUsername: profile.username,
         authorDisplayName: profile.displayName,
-        ...(profile.avatarUrl ? { authorAvatarUrl: profile.avatarUrl } : {}),
+        authorAvatarUrl: profile.avatarUrl || '',
         authorIsGoldenStar: Boolean(profile.isGoldenStar),
         storyType: hasValidPhoto ? 'photo' : 'text',
+        caption: textContent,
         textContent,
-        ...(hasValidPhoto ? { mediaUrl: candidateImg } : { bgTheme: 'obsidian' }),
+        mediaUrl: hasValidPhoto ? candidateImg : '',
+        mediaType: 'image',
+        durationSeconds: 15,
+        bgTheme: 'obsidian',
         closeFriendsOnly: false,
-        viewersCount: 0,
         expiresAt,
-        createdAt: serverTimestamp(),
       });
       incrementReelShares();
       notify('Added to your Story!');
       setTimeout(onClose, 550);
-    } catch {
-      notify('Could not add to Story.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not add to Story.');
     } finally {
       setAddingStory(false);
     }

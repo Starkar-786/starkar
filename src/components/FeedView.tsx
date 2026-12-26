@@ -45,6 +45,7 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { OperationType, db, handleFirestoreError } from '../lib/db';
 import { formatCompactNumber, formatRelativeTime, isVideoMedia } from '../lib/media';
+import { subscribeActiveStories, updateStoryRecord } from '../lib/stories';
 import { recordUniqueStoryView, recordUniqueView } from '../lib/views';
 import type { CommentItem, Post, PublicProfile, Reel, Story, StoryReactionUser } from '../lib/types';
 import { Avatar, GoldenStarBadge } from './BrandMark';
@@ -204,18 +205,8 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
       () => {},
     );
 
-    const storiesQuery = query(
-      collection(db, 'stories'),
-      orderBy('createdAt', 'desc'),
-      limit(20),
-    );
-    const unsubStories = onSnapshot(
-      storiesQuery,
-      (snap) => {
-        const nowIso = new Date().toISOString();
-        const active = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<Story, 'id'>) }))
-          .filter((s) => !s.expiresAt || s.expiresAt > nowIso);
+    const unsubStories = subscribeActiveStories(
+      (active) => {
         setStories(active);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'stories'),
@@ -636,10 +627,10 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
       idx === optionIdx ? { ...opt, votes: (opt.votes || 0) + 1 } : opt,
     );
     try {
-      await updateDoc(doc(db, 'stories', story.id), { pollOptions: updated });
+      await updateStoryRecord(story.id, { pollOptions: updated });
       setActiveStory({ ...story, pollOptions: updated });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `stories/${story.id}`);
+      showToast(err instanceof Error ? err.message : 'Unable to vote on poll.');
     }
   };
 
@@ -908,7 +899,8 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
       if (snap.exists()) {
         await deleteDoc(ref);
         if ((story.likesCount || 0) > 0) {
-          await updateDoc(doc(db, 'stories', story.id), { likesCount: increment(-1) }).catch(() => {});
+          const nextLikes = Math.max(0, (story.likesCount || 0) - 1);
+          await updateStoryRecord(story.id, { likesCount: nextLikes }).catch(() => {});
         }
         setLikedStoryIds((prev) => {
           const next = new Set(prev);
@@ -926,7 +918,8 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
           ...(profile.avatarUrl && profile.avatarUrl.length <= 160000 ? { avatarUrl: profile.avatarUrl } : {}),
           createdAt: serverTimestamp(),
         });
-        await updateDoc(doc(db, 'stories', story.id), { likesCount: increment(1) }).catch(() => {});
+        const nextLikes = (story.likesCount || 0) + 1;
+        await updateStoryRecord(story.id, { likesCount: nextLikes }).catch(() => {});
         setLikedStoryIds((prev) => new Set(prev).add(story.id));
         setActiveStory((cur) =>
           cur && cur.id === story.id ? { ...cur, likesCount: (cur.likesCount || 0) + 1 } : cur,

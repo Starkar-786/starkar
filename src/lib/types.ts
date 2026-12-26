@@ -236,8 +236,10 @@ export interface Story {
   authorAvatarUrl?: string;
   authorIsGoldenStar?: boolean;
   storyType: 'text' | 'photo' | 'video' | 'poll' | 'question';
+  caption?: string;
   textContent?: string;
   mediaUrl?: string;
+  mediaType?: 'image' | 'video';
   audioTrack?: string;
   audioUrl?: string;
   durationSeconds?: number;

@@ -70,6 +70,16 @@ function StarkarApp() {
   const [chatPreselect, setChatPreselect] = useState<{ uid: string; name: string } | null>(null);
   const [creatorInitialTab, setCreatorInitialTab] = useState<'home' | 'monetization'>('home');
   const [activeWorldRoomId, setActiveWorldRoomId] = useState<string | null>(null);
+  const [appToast, setAppToast] = useState('');
+  const appToastTimerRef = useRef<number | null>(null);
+
+  const showAppToast = useCallback((msg: string) => {
+    setAppToast(msg);
+    if (appToastTimerRef.current) {
+      window.clearTimeout(appToastTimerRef.current);
+    }
+    appToastTimerRef.current = window.setTimeout(() => setAppToast(''), 3200);
+  }, []);
 
   useEffect(() => {
     try {
@@ -346,8 +356,24 @@ function StarkarApp() {
           <ComposerModal
             initialMode={composerMode}
             onClose={() => setComposerMode(null)}
+            onCreated={(createdMode) => {
+              if (createdMode === 'story') {
+                showAppToast('Story shared');
+                navigateTo('feed', null);
+              } else if (createdMode === 'post') {
+                showAppToast('Post shared');
+                navigateTo('feed', null);
+              } else {
+                showAppToast('Reel shared');
+              }
+            }}
             onNavigate={handleNavigate}
           />
+        )}
+        {appToast && (
+          <div className="fixed top-5 left-1/2 -translate-x-1/2 z-[70] rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 px-4 py-2.5 text-xs font-semibold shadow-2xl border border-[#C9A24B]/40">
+            {appToast}
+          </div>
         )}
         <WorldRequestPopup
           currentRoomId={activeWorldRoomId}

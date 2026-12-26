@@ -58,7 +58,18 @@ export async function recordUniqueStoryView(
     });
     await updateDoc(doc(db, 'stories', storyId), {
       viewersCount: increment(1),
-    });
+    }).catch(() => {});
+    try {
+      const { ensureSupabase } = await import('./supabase');
+      const sb = await ensureSupabase();
+      const { data } = await sb.from('stories').select('viewersCount').eq('id', storyId).limit(1);
+      if (Array.isArray(data) && data[0]) {
+        const currentCount = Number((data[0] as { viewersCount?: number }).viewersCount || 0);
+        await sb.from('stories').update({ viewersCount: currentCount + 1 }).eq('id', storyId);
+      }
+    } catch {
+      // ignore if public.stories table not created yet
+    }
     return true;
   } catch {
     return false;
