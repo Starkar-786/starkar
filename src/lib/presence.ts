@@ -408,6 +408,8 @@ export function usePresenceMap() {
   return { presenceMap: map, nowMs, isOnline, getLastSeen };
 }
 
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
 /**
  * Formats a `last_seen` epoch millisecond timestamp as a short readable label.
  */
@@ -415,12 +417,21 @@ export function formatLastSeen(lastSeenMs: number, nowMs = Date.now()): string {
   if (!lastSeenMs || lastSeenMs <= 0) return '';
   const diffSec = Math.max(0, Math.floor((nowMs - lastSeenMs) / 1000));
   if (diffSec < 60) return 'Last seen just now';
+
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `Last seen ${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `Last seen ${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  if (diffDay === 1) return 'Last seen yesterday';
-  if (diffDay < 7) return `Last seen ${diffDay}d ago`;
-  return `Last seen ${new Date(lastSeenMs).toLocaleDateString()}`;
+  if (diffMin < 60) return `Last seen ${diffMin} min ago`;
+
+  const seenDate = new Date(lastSeenMs);
+  const nowDate = new Date(nowMs);
+  const startOfToday = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+  const startOfSeenDay = new Date(seenDate.getFullYear(), seenDate.getMonth(), seenDate.getDate()).getTime();
+  const dayDiff = Math.round((startOfToday - startOfSeenDay) / (24 * 60 * 60 * 1000));
+
+  if (dayDiff === 0) {
+    const diffHr = Math.max(1, Math.floor(diffMin / 60));
+    return `Last seen ${diffHr}h ago`;
+  }
+  if (dayDiff === 1) return 'Last seen Yesterday';
+
+  return `Last seen ${seenDate.getDate()} ${SHORT_MONTHS[seenDate.getMonth()]}`;
 }

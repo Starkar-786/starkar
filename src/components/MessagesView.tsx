@@ -1075,16 +1075,31 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
                               />
                             )}
                           </div>
-                          <p className="text-[11px] text-neutral-500 truncate">
-                            {activeOther?.username ? `@${activeOther.username}` : `${activeConv.participantIds.length} participants`}
-                            {activeOnline
-                              ? ' · Online'
-                              : activeOther && activeOther.showActivityStatus !== false && getLastSeen(activeOther.uid) > 0
-                                ? ` · ${formatLastSeen(getLastSeen(activeOther.uid), presenceNowMs)}`
-                                : ''}
-                            {activeConv.disappearingHours > 0 ? ` · ${activeConv.disappearingHours}h timer` : ''}
-                            {activeConv.isHidden ? ' · Hidden Vault' : ''}
-                          </p>
+                          {activeOther ? (
+                            <p className="text-[11px] truncate">
+                              {activeOnline ? (
+                                <span className="text-emerald-500 font-medium">Online</span>
+                              ) : activeOther.showActivityStatus !== false && getLastSeen(activeOther.uid) > 0 ? (
+                                <span className="text-neutral-500">
+                                  {formatLastSeen(getLastSeen(activeOther.uid), presenceNowMs)}
+                                </span>
+                              ) : (
+                                <span className="text-neutral-500">Offline</span>
+                              )}
+                              {activeConv.disappearingHours > 0 ? (
+                                <span className="text-neutral-500"> · {activeConv.disappearingHours}h timer</span>
+                              ) : null}
+                              {activeConv.isHidden ? (
+                                <span className="text-neutral-500"> · Hidden Vault</span>
+                              ) : null}
+                            </p>
+                          ) : (
+                            <p className="text-[11px] text-neutral-500 truncate">
+                              {activeConv.participantIds.length} participants
+                              {activeConv.disappearingHours > 0 ? ` · ${activeConv.disappearingHours}h timer` : ''}
+                              {activeConv.isHidden ? ' · Hidden Vault' : ''}
+                            </p>
+                          )}
                         </div>
                       </div>
                     );
