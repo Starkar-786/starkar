@@ -543,7 +543,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const clearAuthError = () => setAuthError(null);
   const clearGoogleOAuthUrl = () => setGoogleOAuthUrl(null);
 
-  const GITHUB_PAGES_REDIRECT_URL = 'https://mdsalikanwar2001-rgb.github.io/starkar/';
+  const GITHUB_PAGES_REDIRECT_URL = 'https://starkar-786.github.io/starkar/';
 
   const getOAuthRedirectUrl = (): string => {
     return GITHUB_PAGES_REDIRECT_URL;
