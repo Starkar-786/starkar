@@ -209,7 +209,9 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
       (active) => {
         setStories(active);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'stories'),
+      (err) => {
+        console.warn('[FeedView] stories subscription notice:', err);
+      },
     );
 
     // Load suggested creators and user's following list once
@@ -721,6 +723,7 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
       }
     >();
     for (const s of stories) {
+      if (!s.authorId) continue;
       const existing = map.get(s.authorId);
       if (existing) {
         existing.stories.push(s);
@@ -741,6 +744,23 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
       stories: [...g.stories].reverse(),
     }));
   }, [stories]);
+
+  const myStoryGroup = useMemo(() => {
+    if (!profile?.uid) return null;
+    const found = storyGroups.find((g) => g.authorId === profile.uid);
+    if (!found) return null;
+    return {
+      ...found,
+      authorAvatarUrl: profile.avatarUrl || found.authorAvatarUrl,
+      authorDisplayName: profile.displayName || found.authorDisplayName,
+      authorUsername: profile.username || found.authorUsername,
+    };
+  }, [storyGroups, profile]);
+
+  const otherStoryGroups = useMemo(() => {
+    if (!profile?.uid) return storyGroups;
+    return storyGroups.filter((g) => g.authorId !== profile.uid);
+  }, [storyGroups, profile]);
 
   const activeStoryGroup = useMemo(
     () => (activeStory ? storyGroups.find((g) => g.authorId === activeStory.authorId) || null : null),
@@ -1069,35 +1089,76 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
           </button>
         </section>
 
-        {/* Stories Strip — Separate Ring per User */}
-        <section className="flex items-center gap-4 overflow-x-auto pb-2">
+        {/* Stories Strip — Separate Ring per User, user's story first next to Add Story */}
+        <section className="flex items-center gap-4 overflow-x-auto pb-2 no-scrollbar">
+          {/* Add Story Button */}
           <button
+            type="button"
             onClick={() => onOpenComposer('story')}
-            className="flex flex-col items-center gap-1.5 shrink-0 group"
+            className="flex flex-col items-center gap-1.5 shrink-0 group focus:outline-none"
+            title="Add Story"
           >
-            <div className="w-16 h-16 rounded-full border border-dashed border-[#C9A24B]/70 bg-white dark:bg-[#111114] flex items-center justify-center group-hover:bg-[#C9A24B]/10 transition-colors">
+            <div className="w-16 h-16 rounded-full border-2 border-dashed border-[#C9A24B]/70 bg-white dark:bg-[#111114] flex items-center justify-center group-hover:bg-[#C9A24B]/10 group-hover:border-[#C9A24B] transition-all">
               <Plus className="w-5 h-5 text-[#C9A24B]" />
             </div>
-            <span className="text-[11px] font-medium text-neutral-500 whitespace-nowrap">Add Story</span>
+            <span className="text-[11px] font-medium text-neutral-500 whitespace-nowrap">
+              Add Story
+            </span>
           </button>
 
-          {storyGroups.map((group) => (
+          {/* User's Own Story (Sabse pehle, Add Story ke bagal me, profile photo + golden ring) */}
+          {myStoryGroup && myStoryGroup.stories.length > 0 && (
+            <button
+              type="button"
+              onClick={() => openStoryAt(myStoryGroup.stories[0])}
+              className="relative flex flex-col items-center gap-1.5 shrink-0 group focus:outline-none"
+              title="View your story"
+            >
+              <div className="w-16 h-16 rounded-full p-[2.5px] gold-ring shadow-lg shrink-0">
+                <div className="w-full h-full rounded-full bg-[#F8F7F4] dark:bg-[#09090B] p-[2px]">
+                  <Avatar
+                    src={profile?.avatarUrl || myStoryGroup.authorAvatarUrl}
+                    name={profile?.displayName || myStoryGroup.authorDisplayName || 'You'}
+                    size="lg"
+                    hasStoryRing={false}
+                  />
+                </div>
+              </div>
+              {myStoryGroup.stories.length > 1 && (
+                <span className="absolute -top-0.5 right-0 min-w-[18px] h-[18px] px-1 rounded-full bg-[#C9A24B] text-[#09090B] text-[10px] font-bold flex items-center justify-center border-2 border-[#F8F7F4] dark:border-[#09090B] tabular-nums">
+                  {myStoryGroup.stories.length}
+                </span>
+              )}
+              <span className="text-[11px] font-semibold text-[#8E6A1E] dark:text-[#E7C97A] truncate max-w-[72px]">
+                Your story
+              </span>
+            </button>
+          )}
+
+          {/* Other Users' Stories */}
+          {otherStoryGroups.map((group) => (
             <button
               key={group.authorId}
+              type="button"
               onClick={() => openStoryAt(group.stories[0])}
-              className="relative flex flex-col items-center gap-1.5 shrink-0"
+              className="relative flex flex-col items-center gap-1.5 shrink-0 group focus:outline-none"
+              title={`View @${group.authorUsername}'s story`}
             >
               <div
-                className={`rounded-full p-[2px] ${
-                  group.closeFriendsOnly ? 'bg-gradient-to-tr from-emerald-500 to-lime-400' : ''
-                }`}
+                className={`w-16 h-16 rounded-full p-[2.5px] ${
+                  group.closeFriendsOnly
+                    ? 'bg-gradient-to-tr from-emerald-500 to-lime-400'
+                    : 'gold-ring'
+                } shrink-0`}
               >
-                <Avatar
-                  src={group.authorAvatarUrl}
-                  name={group.authorDisplayName}
-                  size="lg"
-                  hasStoryRing={!group.closeFriendsOnly}
-                />
+                <div className="w-full h-full rounded-full bg-[#F8F7F4] dark:bg-[#09090B] p-[2px]">
+                  <Avatar
+                    src={group.authorAvatarUrl}
+                    name={group.authorDisplayName}
+                    size="lg"
+                    hasStoryRing={false}
+                  />
+                </div>
               </div>
               {group.stories.length > 1 && (
                 <span className="absolute -top-0.5 right-0 min-w-[18px] h-[18px] px-1 rounded-full bg-[#C9A24B] text-[#09090B] text-[10px] font-bold flex items-center justify-center border-2 border-[#F8F7F4] dark:border-[#09090B] tabular-nums">

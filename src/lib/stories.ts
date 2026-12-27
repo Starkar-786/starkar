@@ -35,31 +35,6 @@ export interface CreateStoryInput {
   expiresAt?: string;
 }
 
-interface RawStoryRow {
-  id: string;
-  authorId?: string;
-  authorUsername?: string;
-  authorDisplayName?: string;
-  authorAvatarUrl?: string;
-  authorIsGoldenStar?: boolean;
-  storyType?: Story['storyType'];
-  caption?: string;
-  textContent?: string;
-  mediaUrl?: string;
-  mediaType?: 'image' | 'video';
-  audioTrack?: string;
-  audioUrl?: string;
-  durationSeconds?: number;
-  bgTheme?: Story['bgTheme'];
-  pollQuestion?: string;
-  pollOptions?: PollOption[];
-  closeFriendsOnly?: boolean;
-  viewersCount?: number;
-  likesCount?: number;
-  expiresAt?: string;
-  created_at?: string;
-}
-
 const STORIES_TABLE = 'stories';
 
 const localStoryListeners = new Set<() => void>();
@@ -94,38 +69,116 @@ function isMissingStoriesTableError(err: { code?: string; message?: string } | n
   );
 }
 
-function parseTimestamp(iso?: string | Timestamp | null): Timestamp | null {
+function parseTimestamp(iso?: unknown): Timestamp | null {
   if (!iso) return null;
   if (iso instanceof Timestamp) return iso;
+  if (typeof (iso as { toMillis?: () => number })?.toMillis === 'function') {
+    return Timestamp.fromMillis((iso as { toMillis: () => number }).toMillis());
+  }
+  if (iso instanceof Date) return Timestamp.fromDate(iso);
   const ms = Date.parse(String(iso));
   return Number.isFinite(ms) ? Timestamp.fromMillis(ms) : null;
 }
 
-function mapTableRowToStory(row: RawStoryRow): Story {
-  const cleanCaption = (row.caption || row.textContent || '').trim();
+function getTimeMs(val: unknown): number {
+  if (!val) return 0;
+  if (val instanceof Timestamp) return val.toMillis();
+  if (typeof (val as { toMillis?: () => number })?.toMillis === 'function') {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  if (typeof (val as { toDate?: () => Date })?.toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().getTime();
+  }
+  if (val instanceof Date) return val.getTime();
+  if (typeof val === 'number') return val;
+  if (typeof val === 'string') {
+    const ms = Date.parse(val);
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  return 0;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function mapRowToStory(row: any): Story {
+  const d = (row.data && typeof row.data === 'object' ? row.data : row) as Record<string, any>;
+  const cleanCaption = (
+    d.caption ||
+    d.textContent ||
+    d.text_content ||
+    row.caption ||
+    row.textContent ||
+    row.text_content ||
+    ''
+  ).trim();
+
+  const authorId = String(d.authorId || d.author_id || row.authorId || row.author_id || row.owner_id || '');
+  const authorUsername = String(
+    d.authorUsername || d.author_username || row.authorUsername || row.author_username || 'creator',
+  );
+  const authorDisplayName = String(
+    d.authorDisplayName || d.author_display_name || row.authorDisplayName || row.author_display_name || 'STARKAR Member',
+  );
+  const authorAvatarUrl = String(
+    d.authorAvatarUrl || d.author_avatar_url || row.authorAvatarUrl || row.author_avatar_url || '',
+  );
+  const authorIsGoldenStar = Boolean(
+    d.authorIsGoldenStar ?? d.author_is_golden_star ?? row.authorIsGoldenStar ?? row.author_is_golden_star,
+  );
+  const storyType = (d.storyType || d.story_type || row.storyType || row.story_type || 'photo') as Story['storyType'];
+  const mediaUrl = String(d.mediaUrl || d.media_url || row.mediaUrl || row.media_url || '');
+  const mediaType: 'image' | 'video' =
+    d.mediaType ||
+    d.media_type ||
+    row.mediaType ||
+    row.media_type ||
+    (storyType === 'video' || /\.(mp4|mov|webm|m4v)$/i.test(mediaUrl) ? 'video' : 'image');
+  const audioTrack = String(d.audioTrack || d.audio_track || row.audioTrack || row.audio_track || '');
+  const audioUrl = String(d.audioUrl || d.audio_url || row.audioUrl || row.audio_url || '');
+  const durationSeconds = Number(d.durationSeconds ?? d.duration_seconds ?? row.durationSeconds ?? row.duration_seconds) || 15;
+  const bgTheme = (d.bgTheme || d.bg_theme || row.bgTheme || row.bg_theme || 'obsidian') as Story['bgTheme'];
+  const pollQuestion = String(d.pollQuestion || d.poll_question || row.pollQuestion || row.poll_question || '');
+  const pollOptions: PollOption[] = Array.isArray(d.pollOptions)
+    ? d.pollOptions
+    : Array.isArray(d.poll_options)
+    ? d.poll_options
+    : Array.isArray(row.pollOptions)
+    ? row.pollOptions
+    : Array.isArray(row.poll_options)
+    ? row.poll_options
+    : [];
+  const closeFriendsOnly = Boolean(
+    d.closeFriendsOnly ?? d.close_friends_only ?? row.closeFriendsOnly ?? row.close_friends_only,
+  );
+  const viewersCount = Number(d.viewersCount ?? d.viewers_count ?? row.viewersCount ?? row.viewers_count) || 0;
+  const likesCount = Number(d.likesCount ?? d.likes_count ?? row.likesCount ?? row.likes_count) || 0;
+  const expiresAt = String(d.expiresAt || d.expires_at || row.expiresAt || row.expires_at || '');
+  const createdAt = parseTimestamp(
+    d.createdAt || d.created_at || row.createdAt || row.created_at,
+  );
+
   return {
-    id: row.id,
-    authorId: row.authorId || '',
-    authorUsername: row.authorUsername || '',
-    authorDisplayName: row.authorDisplayName || 'Creator',
-    authorAvatarUrl: row.authorAvatarUrl || '',
-    authorIsGoldenStar: Boolean(row.authorIsGoldenStar),
-    storyType: row.storyType || 'photo',
+    id: String(row.id),
+    authorId,
+    authorUsername,
+    authorDisplayName,
+    authorAvatarUrl,
+    authorIsGoldenStar,
+    storyType,
     caption: cleanCaption,
     textContent: cleanCaption,
-    mediaUrl: row.mediaUrl || '',
-    mediaType: row.mediaType || (row.storyType === 'video' ? 'video' : 'image'),
-    audioTrack: row.audioTrack || '',
-    audioUrl: row.audioUrl || '',
-    durationSeconds: Number(row.durationSeconds) || 15,
-    bgTheme: row.bgTheme || 'obsidian',
-    pollQuestion: row.pollQuestion || '',
-    pollOptions: Array.isArray(row.pollOptions) ? row.pollOptions : [],
-    closeFriendsOnly: Boolean(row.closeFriendsOnly),
-    viewersCount: Number(row.viewersCount) || 0,
-    likesCount: Number(row.likesCount) || 0,
-    expiresAt: row.expiresAt || '',
-    createdAt: parseTimestamp(row.created_at),
+    mediaUrl,
+    mediaType,
+    audioTrack,
+    audioUrl,
+    durationSeconds,
+    bgTheme,
+    pollQuestion,
+    pollOptions,
+    closeFriendsOnly,
+    viewersCount,
+    likesCount,
+    expiresAt,
+    createdAt,
   };
 }
 
@@ -154,7 +207,7 @@ export async function createStoryRecord(input: CreateStoryInput): Promise<string
   const resolvedMediaType: 'image' | 'video' =
     input.mediaType || (input.storyType === 'video' ? 'video' : 'image');
 
-  const tablePayload = {
+  const storyData = {
     id,
     authorId: sessionUid,
     authorUsername: (input.authorUsername || '').trim().slice(0, 60),
@@ -176,38 +229,50 @@ export async function createStoryRecord(input: CreateStoryInput): Promise<string
     viewersCount: 0,
     likesCount: 0,
     expiresAt,
+    createdAt: nowIso,
     created_at: nowIso,
   };
 
-  const { error: insertError } = await sb.from(STORIES_TABLE).insert(tablePayload);
-
-  if (insertError && !isMissingStoriesTableError(insertError)) {
-    throw new Error(insertError.message || 'Failed to save story to Supabase stories table.');
-  }
-
-  if (insertError && isMissingStoriesTableError(insertError)) {
-    console.warn(
-      '[STARKAR Stories] public.stories table not found yet (run supabase/stories.sql). Saving to app_documents fallback.',
-    );
-    await setDoc(doc(db, 'stories', id), {
-      ...tablePayload,
-      authorId: input.authorId || sessionUid,
-      createdAt: serverTimestamp(),
-    });
-    notifyLocalStoriesChanged();
-    return id;
-  }
-
-  // Mirror into app_documents non-blockingly so views/likes subcollections stay consistent
+  // Try direct insert into public.stories table (supporting camelCase)
   try {
-    await setDoc(doc(db, 'stories', id), {
-      ...tablePayload,
-      authorId: input.authorId || sessionUid,
-      createdAt: serverTimestamp(),
-    });
-  } catch {
-    // Non-blocking: primary public.stories row already saved
+    const { error: insertError } = await sb.from(STORIES_TABLE).insert(storyData);
+    if (insertError && !isMissingStoriesTableError(insertError)) {
+      // If table exists but has snake_case columns:
+      await sb.from(STORIES_TABLE).insert({
+        id,
+        author_id: sessionUid,
+        author_username: storyData.authorUsername,
+        author_display_name: storyData.authorDisplayName,
+        author_avatar_url: storyData.authorAvatarUrl,
+        author_is_golden_star: storyData.authorIsGoldenStar,
+        story_type: storyData.storyType,
+        caption: storyData.caption,
+        text_content: storyData.textContent,
+        media_url: storyData.mediaUrl,
+        media_type: storyData.mediaType,
+        audio_track: storyData.audioTrack,
+        audio_url: storyData.audioUrl,
+        duration_seconds: storyData.durationSeconds,
+        bg_theme: storyData.bgTheme,
+        poll_question: storyData.pollQuestion,
+        poll_options: storyData.pollOptions,
+        close_friends_only: storyData.closeFriendsOnly,
+        viewers_count: 0,
+        likes_count: 0,
+        expires_at: storyData.expiresAt,
+        created_at: nowIso,
+      });
+    }
+  } catch (err) {
+    console.warn('[STARKAR Stories] stories table insert notice:', err);
   }
+
+  // Always mirror into public.app_documents so full sync works immediately
+  await setDoc(doc(db, 'stories', id), {
+    ...storyData,
+    authorId: input.authorId || sessionUid,
+    createdAt: serverTimestamp(),
+  });
 
   notifyLocalStoriesChanged();
   return id;
@@ -223,10 +288,7 @@ export async function updateStoryRecord(
   await updateDoc(doc(db, 'stories', storyId), patch).catch(() => {});
   try {
     const sb = await ensureSupabase();
-    const { error } = await sb.from(STORIES_TABLE).update(patch).eq('id', storyId);
-    if (error && !isMissingStoriesTableError(error)) {
-      console.warn('[STARKAR Stories] update warning:', error.message);
-    }
+    await sb.from(STORIES_TABLE).update(patch).eq('id', storyId);
   } catch {
     // ignore if table not present yet
   }
@@ -242,109 +304,126 @@ export function subscribeActiveStories(
   onError?: (err: Error) => void,
 ): () => void {
   let cancelled = false;
-  let tableStories: Story[] = [];
-  let docStories: Story[] = [];
   let unsubscribeTableRealtime: (() => void) | null = null;
 
-  const emitMerged = () => {
-    if (cancelled) return;
-    const nowIso = new Date().toISOString();
-    const map = new Map<string, Story>();
-
-    for (const s of docStories) {
-      map.set(s.id, s);
-    }
-    for (const s of tableStories) {
-      const prev = map.get(s.id);
-      map.set(s.id, prev ? { ...prev, ...s } : s);
-    }
-
-    const active = Array.from(map.values())
-      .filter((s) => !s.expiresAt || s.expiresAt > nowIso)
-      .sort((a, b) => {
-        const ta = a.createdAt?.toMillis?.() ?? 0;
-        const tb = b.createdAt?.toMillis?.() ?? 0;
-        return tb - ta;
-      })
-      .slice(0, 40);
-
-    onUpdate(active);
-  };
-
-  const fetchTableStories = async () => {
+  const loadAllStories = async () => {
     if (cancelled) return;
     try {
       const sb = await ensureSupabase();
-      const { data, error } = await sb
-        .from(STORIES_TABLE)
-        .select('*')
+      const nowIso = new Date().toISOString();
+      const map = new Map<string, Story>();
+
+      // 1. Fetch from app_documents (stories collection)
+      const { data: docRows, error: docError } = await sb
+        .from('app_documents')
+        .select('id,data,created_at')
+        .eq('collection', 'stories')
         .order('created_at', { ascending: false })
-        .limit(40);
-      if (error) {
-        if (!isMissingStoriesTableError(error)) {
-          console.warn('[STARKAR Stories] table read warning:', error.message);
+        .limit(60);
+
+      if (!docError && Array.isArray(docRows)) {
+        for (const row of docRows) {
+          const s = mapRowToStory(row);
+          if (s.id && (!s.expiresAt || s.expiresAt > nowIso)) {
+            map.set(s.id, s);
+          }
         }
-        return;
       }
-      tableStories = ((data as RawStoryRow[]) || []).map(mapTableRowToStory);
-      emitMerged();
-    } catch {
-      // ignore transient errors; doc listener still delivers
+
+      // 2. Fetch from public.stories table (if exists)
+      try {
+        const { data: tableRows, error: tableError } = await sb
+          .from(STORIES_TABLE)
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(60);
+
+        if (!tableError && Array.isArray(tableRows)) {
+          for (const row of tableRows) {
+            const s = mapRowToStory(row);
+            if (s.id && (!s.expiresAt || s.expiresAt > nowIso)) {
+              const prev = map.get(s.id);
+              map.set(s.id, prev ? { ...prev, ...s } : s);
+            }
+          }
+        }
+      } catch {
+        // ignore if public.stories table not yet created
+      }
+
+      const activeStories = Array.from(map.values())
+        .sort((a, b) => getTimeMs(b.createdAt) - getTimeMs(a.createdAt))
+        .slice(0, 50);
+
+      onUpdate(activeStories);
+    } catch (err) {
+      if (!cancelled && onError) {
+        onError(err instanceof Error ? err : new Error(String(err)));
+      }
     }
   };
 
-  const storiesQuery = query(
-    collection(db, 'stories'),
-    orderBy('createdAt', 'desc'),
-    limit(40),
-  );
-  const unsubDocs = onSnapshot(
-    storiesQuery,
-    (snap) => {
-      docStories = snap.docs.map((d) => {
-        const data = d.data() as Omit<Story, 'id'>;
-        return {
-          id: d.id,
-          ...data,
-          caption: data.caption || data.textContent || '',
-          textContent: data.textContent || data.caption || '',
-        };
-      });
-      emitMerged();
-    },
-    (err) => {
-      onError?.(err);
-    },
-  );
+  // Initial load
+  void loadAllStories();
 
-  void fetchTableStories();
-
+  // Local listener for immediate updates across tabs & modals
   const localListener = () => {
-    void fetchTableStories();
+    void loadAllStories();
   };
   localStoryListeners.add(localListener);
 
+  // Firestore compatibility subscription as safety net
+  const storiesQuery = query(
+    collection(db, 'stories'),
+    orderBy('createdAt', 'desc'),
+    limit(50),
+  );
+  const unsubDocs = onSnapshot(
+    storiesQuery,
+    () => {
+      void loadAllStories();
+    },
+    () => {
+      // silent fallback
+    },
+  );
+
+  // Supabase Realtime channel listeners
   void ensureSupabase()
     .then((sb) => {
       if (cancelled) return;
       const channel = sb
-        .channel(`starkar:stories_table:${Math.random().toString(36).slice(2, 8)}`)
+        .channel(`starkar:stories_live:${Math.random().toString(36).slice(2, 8)}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'app_documents', filter: 'collection=eq.stories' },
+          () => {
+            void loadAllStories();
+          },
+        )
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: STORIES_TABLE },
           () => {
-            void fetchTableStories();
+            void loadAllStories();
           },
         )
         .subscribe();
+
       unsubscribeTableRealtime = () => {
         void sb.removeChannel(channel);
       };
     })
     .catch(() => {});
 
+  // Polling every 12s as a reliable background refresh
+  const pollInterval = window.setInterval(() => {
+    void loadAllStories();
+  }, 12000);
+
   return () => {
     cancelled = true;
+    window.clearInterval(pollInterval);
     unsubDocs();
     localStoryListeners.delete(localListener);
     unsubscribeTableRealtime?.();
