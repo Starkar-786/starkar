@@ -42,8 +42,10 @@ import {
   UserX,
   VolumeX,
   Wallet,
+  Users,
   Wifi,
 } from 'lucide-react';
+import { SwitchAccountModal } from './SwitchAccountModal';
 import { collection, doc, getDoc, getDocs, query, where } from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
 import { db } from '../lib/db';
@@ -107,6 +109,7 @@ export function SettingsView({ onNavigate, onOpenMonetization, onBack }: Setting
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [appSettings, setAppSettings] = useState<Partial<AppSettings> | null>(null);
+  const [switchAccountOpen, setSwitchAccountOpen] = useState(false);
 
   useEffect(() => {
     if (!profile) return;
@@ -342,6 +345,15 @@ export function SettingsView({ onNavigate, onOpenMonetization, onBack }: Setting
                 </button>
               )}
 
+              {match('Switch Account', 'switch account multi account add account') && (
+                <SettingRow
+                  icon={Users}
+                  label="Switch Account"
+                  value={profile?.username ? `@${profile.username}` : ''}
+                  onClick={() => setSwitchAccountOpen(true)}
+                />
+              )}
+
               {match('Profiles', 'account switch add account') && (
                 <SettingRow icon={UserCircle2} label="Profiles" value={profile?.displayName} onClick={() => setPage('profiles')} />
               )}
@@ -545,6 +557,13 @@ export function SettingsView({ onNavigate, onOpenMonetization, onBack }: Setting
           </div>
         )}
       </div>
+      <SwitchAccountModal
+        isOpen={switchAccountOpen}
+        onClose={() => setSwitchAccountOpen(false)}
+        onOpenAuthForAdd={() => {
+          window.location.href = window.location.origin;
+        }}
+      />
     </div>
   );
 }

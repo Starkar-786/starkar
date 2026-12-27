@@ -30,8 +30,10 @@ import {
   Trash2,
   UserCheck,
   Wallet,
+  Users,
   X,
 } from 'lucide-react';
+import { SwitchAccountModal } from './SwitchAccountModal';
 import {
   addDoc,
   collection,
@@ -92,6 +94,7 @@ export function ProfileView({
   const [noteDraft, setNoteDraft] = useState('');
   const [highlightModalOpen, setHighlightModalOpen] = useState(false);
   const [highlightTitle, setHighlightTitle] = useState('');
+  const [switchAccountOpen, setSwitchAccountOpen] = useState(false);
   const [toast, setToast] = useState('');
 
   // Profile visitors (#1) & followers/following list modal
@@ -513,10 +516,22 @@ export function ProfileView({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className="font-semibold text-base truncate">{viewedProfile.username}</span>
-          {viewedProfile.isPrivate && <Lock className="w-3.5 h-3.5 text-neutral-500 shrink-0" />}
-          {viewedProfile.isGoldenStar && <GoldenStarBadge verifiedIdentity={viewedProfile.identityVerified} />}
+        <div className="flex flex-col items-center min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="font-semibold text-base truncate">{viewedProfile.username}</span>
+            {viewedProfile.isPrivate && <Lock className="w-3.5 h-3.5 text-neutral-500 shrink-0" />}
+            {viewedProfile.isGoldenStar && <GoldenStarBadge verifiedIdentity={viewedProfile.identityVerified} />}
+          </div>
+          {isMe && (
+            <button
+              type="button"
+              onClick={() => setSwitchAccountOpen(true)}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#C9A24B] hover:underline mt-0.5"
+            >
+              <Users className="w-3 h-3" />
+              Switch Account
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -1490,6 +1505,14 @@ export function ProfileView({
           {toast}
         </div>
       )}
+
+      <SwitchAccountModal
+        isOpen={switchAccountOpen}
+        onClose={() => setSwitchAccountOpen(false)}
+        onOpenAuthForAdd={() => {
+          window.location.href = window.location.origin;
+        }}
+      />
     </div>
   );
 }

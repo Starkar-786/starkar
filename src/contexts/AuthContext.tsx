@@ -20,6 +20,7 @@ import {
 } from '../lib/db';
 import { TRANSLATIONS } from '../lib/i18n';
 import { sanitizeUsername } from '../lib/media';
+import { syncCurrentAccountToSaved } from '../lib/accountSwitcher';
 import type {
   AdminRoleName,
   AppLanguage,
@@ -226,6 +227,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const initialUser = mapSupabaseUser(sessionRes.session?.user ?? null);
         currentUidRef.current = initialUser?.uid ?? null;
         setAuthUser(initialUser);
+        if (sessionRes.session?.user) {
+          void syncCurrentAccountToSaved(sessionRes.session.user);
+        }
         setProfileDocMissing(false);
         setProfileLoadError(null);
         if (!initialUser) {
@@ -245,8 +249,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const uidChanged = nextUid !== currentUidRef.current;
           currentUidRef.current = nextUid;
           setAuthUser(nextUser);
-          if (nextUser) {
+          if (nextUser && session?.user) {
             setGoogleOAuthUrl(null);
+            void syncCurrentAccountToSaved(session.user);
           }
           if (!nextUser) {
             setProfile(null);
