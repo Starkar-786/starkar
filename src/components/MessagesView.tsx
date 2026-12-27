@@ -42,6 +42,11 @@ import {
   where,
 } from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
+import {
+  autoMergeAllMyDuplicates,
+  deduplicateDirectConversations,
+  ensureDirectConversation,
+} from '../lib/conversations';
 import { decryptLockMessage, encryptLockMessage, hashLockPin } from '../lib/crypto';
 import { OperationType, db, handleFirestoreError } from '../lib/db';
 import { formatRelativeTime, isVideoMedia } from '../lib/media';
@@ -196,6 +201,7 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
   const [profilesMap, setProfilesMap] = useState<Record<string, PublicProfile>>({});
   const fetchedUidsRef = useRef<Set<string>>(new Set());
   const creatingDirectRef = useRef<Set<string>>(new Set());
+  const mergeStartedRef = useRef<string | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [newIsGroup, setNewIsGroup] = useState(false);
   const [newIsLocked, setNewIsLocked] = useState(false);
@@ -214,17 +220,34 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
       setConversations([]);
       setMessages([]);
       setActiveConvId(null);
+      mergeStartedRef.current = null;
       return;
     }
     const uid = profile.uid;
     setConversations([]);
     setMessages([]);
     setActiveConvId(null);
+
+    const runAutoMerge = () => {
+      autoMergeAllMyDuplicates(uid)
+        .then((res) => {
+          if (res.deletedDuplicates > 0) {
+            setActiveConvId((curr) => (curr && res.idRemap[curr] ? res.idRemap[curr] : curr));
+          }
+        })
+        .catch(() => {});
+    };
+
+    if (mergeStartedRef.current !== uid) {
+      mergeStartedRef.current = uid;
+      runAutoMerge();
+    }
+
     const q = query(
       collection(db, 'conversations'),
       where('participantIds', 'array-contains', uid),
       orderBy('updatedAt', 'desc'),
-      limit(40),
+      limit(200),
     );
     const unsub = onSnapshot(
       q,
@@ -232,7 +255,11 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
         const list = snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<Conversation, 'id'>) }))
           .filter((c) => Array.isArray(c.participantIds) && c.participantIds.includes(uid));
-        setConversations(list);
+        const deduped = deduplicateDirectConversations(list, uid);
+        setConversations(deduped);
+        if (deduped.length < list.length) {
+          runAutoMerge();
+        }
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'conversations'),
     );
@@ -316,23 +343,20 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
     creatingDirectRef.current.add(preselectUid);
     onClearPreselect?.();
     const fallbackTitle = (preselectName || 'Direct Chat').slice(0, 80);
-    addDoc(collection(db, 'conversations'), {
-      type: 'direct',
-      title: fallbackTitle,
-      isLocked: false,
-      isHidden: false,
-      chatTheme: 'gold',
-      disappearingHours: 0,
-      participantIds: [profile.uid, preselectUid],
-      createdBy: profile.uid,
-      lastMessagePreview: 'Conversation started',
-      lastMessageSenderId: profile.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+    ensureDirectConversation({
+      myUid: profile.uid,
+      otherUid: preselectUid,
+      otherDisplayName: fallbackTitle,
     })
-      .then((ref) => {
-        setShowHiddenVault(false);
-        setActiveConvId(ref.id);
+      .then((convId) => {
+        creatingDirectRef.current.delete(preselectUid);
+        const matched = conversations.find((c) => c.id === convId);
+        if (matched?.isHidden && !vaultUnlocked) {
+          setShowVaultPinModal(true);
+        } else {
+          setShowHiddenVault(false);
+          setActiveConvId(convId);
+        }
       })
       .catch((err) => {
         creatingDirectRef.current.delete(preselectUid);
@@ -421,26 +445,42 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
     if (!profile) return;
     const participants = Array.from(new Set([profile.uid, ...selectedParticipantIds])).slice(0, 50);
     try {
-      const ref = await addDoc(collection(db, 'conversations'), {
-        type: newIsGroup || participants.length > 2 ? 'group' : 'direct',
-        title: (newTitle.trim() || (newIsGroup ? 'Private Circle' : 'Direct Conversation')).slice(0, 80),
-        isLocked: newIsLocked,
-        isHidden: false,
-        chatTheme: 'gold',
-        disappearingHours: Number(newDisappearHrs) || 0,
-        participantIds: participants,
-        createdBy: profile.uid,
-        lastMessagePreview: newIsLocked ? 'Encrypted conversation created' : 'Conversation started',
-        lastMessageSenderId: profile.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      let targetConvId: string;
+      if (!newIsGroup && participants.length === 2) {
+        const otherUid = participants.find((id) => id !== profile.uid) || participants[0];
+        const otherProfile = directory.find((p) => p.uid === otherUid) || profilesMap[otherUid];
+        targetConvId = await ensureDirectConversation({
+          myUid: profile.uid,
+          otherUid,
+          otherDisplayName:
+            newTitle.trim() || otherProfile?.displayName || 'Direct Conversation',
+          initialPreview: newIsLocked ? 'Encrypted conversation created' : 'Conversation started',
+          isLocked: newIsLocked,
+          disappearingHours: Number(newDisappearHrs) || 0,
+        });
+      } else {
+        const ref = await addDoc(collection(db, 'conversations'), {
+          type: 'group',
+          title: (newTitle.trim() || 'Private Circle').slice(0, 80),
+          isLocked: newIsLocked,
+          isHidden: false,
+          chatTheme: 'gold',
+          disappearingHours: Number(newDisappearHrs) || 0,
+          participantIds: participants,
+          createdBy: profile.uid,
+          lastMessagePreview: newIsLocked ? 'Encrypted conversation created' : 'Conversation started',
+          lastMessageSenderId: profile.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        targetConvId = ref.id;
+      }
       setShowNewModal(false);
       setNewTitle('');
       setSelectedParticipantIds([]);
       setNewIsLocked(false);
       setShowHiddenVault(false);
-      setActiveConvId(ref.id);
+      setActiveConvId(targetConvId);
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'conversations');
     }

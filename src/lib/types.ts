@@ -273,6 +273,7 @@ export interface Conversation {
   chatTheme?: string;
   disappearingHours: number;
   participantIds: string[];
+  pairKey?: string;
   createdBy: string;
   lastMessagePreview?: string;
   lastMessageSenderId?: string;

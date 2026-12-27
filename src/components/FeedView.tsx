@@ -46,6 +46,7 @@ import {
   where,
 } from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
+import { ensureDirectConversation } from '../lib/conversations';
 import { OperationType, db, handleFirestoreError } from '../lib/db';
 import { formatCompactNumber, formatRelativeTime, isVideoMedia } from '../lib/media';
 import { subscribeActiveStories, updateStoryRecord } from '../lib/stories';
@@ -1017,36 +1018,12 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
     const reply = storyReplyText.trim().slice(0, 500);
     setStoryReplySending(true);
     try {
-      const convSnap = await getDocs(
-        query(collection(db, 'conversations'), where('participantIds', 'array-contains', profile.uid), limit(40)),
-      );
-      const existing = convSnap.docs.find((d) => {
-        const data = d.data() as { type?: string; participantIds?: string[] };
-        return (
-          data.type === 'direct' &&
-          Array.isArray(data.participantIds) &&
-          data.participantIds.length === 2 &&
-          data.participantIds.includes(story.authorId)
-        );
+      const convId = await ensureDirectConversation({
+        myUid: profile.uid,
+        otherUid: story.authorId,
+        otherDisplayName: story.authorDisplayName,
+        initialPreview: `Story reply: ${reply}`.slice(0, 120),
       });
-      let convId = existing?.id;
-      if (!convId) {
-        const created = await addDoc(collection(db, 'conversations'), {
-          type: 'direct',
-          title: story.authorDisplayName.slice(0, 80),
-          isLocked: false,
-          isHidden: false,
-          chatTheme: 'gold',
-          disappearingHours: 0,
-          participantIds: [profile.uid, story.authorId],
-          createdBy: profile.uid,
-          lastMessagePreview: `Story reply: ${reply}`.slice(0, 120),
-          lastMessageSenderId: profile.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        convId = created.id;
-      }
 
       const storyMediaIsVideo = isVideoMedia(story.mediaUrl, story.storyType === 'video' ? 'video' : 'image');
       await addDoc(collection(db, 'conversations', convId, 'messages'), {

@@ -28,6 +28,7 @@ import {
   where,
 } from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
+import { ensureDirectConversation } from '../lib/conversations';
 import { db } from '../lib/db';
 import { createStoryRecord } from '../lib/stories';
 import type { PublicProfile } from '../lib/types';
@@ -164,19 +165,6 @@ export function ShareSheetModal({
         sharedCaption: (item.caption || '').trim().slice(0, 240),
       };
 
-      // Load user's existing conversations once to reuse direct chats
-      const existingSnap = await getDocs(
-        query(
-          collection(db, 'conversations'),
-          where('participantIds', 'array-contains', profile.uid),
-          limit(40),
-        ),
-      );
-      const existingConvs = existingSnap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as { type?: string; participantIds?: string[] }),
-      }));
-
       if (groupMode && selectedIds.length > 1) {
         const participantIds = Array.from(new Set([profile.uid, ...selectedIds])).slice(0, 50);
         const title = (
@@ -217,38 +205,19 @@ export function ShareSheetModal({
       } else {
         for (const targetUid of selectedIds) {
           const targetUser = users.find((u) => u.uid === targetUid);
-          const match = existingConvs.find(
-            (c) =>
-              c.type === 'direct' &&
-              Array.isArray(c.participantIds) &&
-              c.participantIds.length === 2 &&
-              c.participantIds.includes(targetUid),
-          );
+          const preview = `Shared ${item.kind} by @${item.authorUsername}`;
+          const convId = await ensureDirectConversation({
+            myUid: profile.uid,
+            otherUid: targetUid,
+            otherDisplayName: targetUser?.displayName || 'Direct Chat',
+            initialPreview: preview,
+          });
 
-          let convId = match?.id;
-          if (!convId) {
-            const convRef = await addDoc(collection(db, 'conversations'), {
-              type: 'direct',
-              title: (targetUser?.displayName || 'Direct Chat').slice(0, 80),
-              isLocked: false,
-              isHidden: false,
-              chatTheme: 'gold',
-              disappearingHours: 0,
-              participantIds: [profile.uid, targetUid],
-              createdBy: profile.uid,
-              lastMessagePreview: `Shared ${item.kind} by @${item.authorUsername}`,
-              lastMessageSenderId: profile.uid,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-            convId = convRef.id;
-          } else {
-            await updateDoc(doc(db, 'conversations', convId), {
-              lastMessagePreview: `Shared ${item.kind} by @${item.authorUsername}`,
-              lastMessageSenderId: profile.uid,
-              updatedAt: serverTimestamp(),
-            });
-          }
+          await updateDoc(doc(db, 'conversations', convId), {
+            lastMessagePreview: preview,
+            lastMessageSenderId: profile.uid,
+            updatedAt: serverTimestamp(),
+          });
 
           await addDoc(collection(db, 'conversations', convId, 'messages'), {
             senderId: profile.uid,
