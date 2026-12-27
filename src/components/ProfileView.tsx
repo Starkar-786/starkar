@@ -426,22 +426,19 @@ export function ProfileView({
     }
   };
 
-  const handleGenerateAiBio = async () => {
+  const handleGenerateAiBio = () => {
     setAiBioBusy(true);
-    try {
-      const res = await fetch('/api/ai/bio', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role: editName || 'Creative Director', interests: editBio, language }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'AI service unavailable');
-      setAiBios(data.bios || []);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to generate bios');
-    } finally {
+    window.setTimeout(() => {
+      const templates = [
+        '✨ Living life on my own terms. Creator & Visionary.',
+        '🚀 Building the future, one creation at a time.',
+        '💎 Minimalist luxury, authentic moments, timeless art.',
+        '🌟 Creating magic through visual storytelling and design.',
+        '☕ Espresso, ambitions, and late night code.',
+      ];
+      setAiBios(templates);
       setAiBioBusy(false);
-    }
+    }, 250);
   };
 
   const handleFollowToggle = async () => {
