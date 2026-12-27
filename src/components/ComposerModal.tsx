@@ -74,6 +74,10 @@ import {
   uploadVideoToStorage,
 } from '../lib/storage';
 import { extractHashtags, extractVideoThumbnail, isVideoMedia } from '../lib/media';
+import {
+  generateLocalCaptions,
+  type GeneratedCaptionOption,
+} from '../lib/captionTemplates';
 import { invalidateAudioTracksCache } from './ReelMediaPlayer';
 import type { CustomAudioTrack, NavRoute, Reel } from '../lib/types';
 
@@ -280,15 +284,25 @@ export function ComposerModal({
   const [customTracks, setCustomTracks] = useState<AudioTrackItem[]>([]);
   const [audioError, setAudioError] = useState('');
 
-  // AI & submission state
+  // AI & submission state (100% local offline caption generator)
   const [aiBusy, setAiBusy] = useState(false);
-  const [aiSuggestions, setAiSuggestions] = useState<string[]>([]);
-  const [aiTone, setAiTone] = useState<'luxury' | 'minimal' | 'poetic' | 'bold'>('luxury');
+  const [showAiSheet, setShowAiSheet] = useState(false);
+  const [aiSeedOffset, setAiSeedOffset] = useState(0);
+  const [aiSuggestions, setAiSuggestions] = useState<GeneratedCaptionOption[]>([]);
+  const aiTimerRef = useRef<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [errorToast, setErrorToast] = useState('');
   const [notice, setNotice] = useState('');
   const errorToastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (aiTimerRef.current) {
+        window.clearTimeout(aiTimerRef.current);
+      }
+    };
+  }, []);
 
   // Load real Reel drafts from Firestore
   useEffect(() => {
@@ -740,28 +754,39 @@ export function ComposerModal({
     flashNotice(`Audio selected: ${track.title}`);
   };
 
-  const handleGenerateAiCaption = async () => {
-    const seed = caption.trim() || location.trim() || 'minimalist luxury creator moment';
-    setAiBusy(true);
-    setError('');
-    try {
-      const res = await fetch('/api/ai/caption', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topic: seed, tone: aiTone, language }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'AI service unavailable');
-      setAiSuggestions(data.captions || []);
-      if (Array.isArray(data.hashtags) && data.hashtags.length > 0 && !caption.includes('#')) {
-        const tagStr = data.hashtags.map((h: string) => (h.startsWith('#') ? h : `#${h}`)).join(' ');
-        setCaption((prev) => `${prev.trim()}${prev.trim() ? '\n\n' : ''}${tagStr}`);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to generate AI captions.');
-    } finally {
-      setAiBusy(false);
+  const handleGenerateAiCaption = (nextOffset?: number) => {
+    const offset = typeof nextOffset === 'number' ? nextOffset : aiSeedOffset;
+    if (aiTimerRef.current) {
+      window.clearTimeout(aiTimerRef.current);
     }
+    setError('');
+    setErrorToast('');
+    setShowAiSheet(true);
+    setAiBusy(true);
+
+    // Build captions locally inside the app (never hits any external API)
+    const captionMode: 'post' | 'reel' | 'story' = mode === 'live' ? 'reel' : mode;
+    const buildLocalOptions = () => {
+      try {
+        const options = generateLocalCaptions({
+          seed: caption,
+          location,
+          audioTitle: selectedAudio,
+          mediaType: activeMediaType,
+          mode: captionMode,
+          aspectRatio: effectiveReelRatio,
+          language,
+          seedOffset: offset,
+        });
+        setAiSuggestions(options);
+      } catch {
+        setAiSuggestions(generateLocalCaptions({ seedOffset: offset, mode: captionMode }));
+      } finally {
+        setAiBusy(false);
+      }
+    };
+
+    aiTimerRef.current = window.setTimeout(buildLocalOptions, 320);
   };
 
   const handlePublish = async (asDraft = false) => {
@@ -1848,33 +1873,19 @@ export function ComposerModal({
                   {mode !== 'story' && (
                     <button
                       type="button"
-                      onClick={handleGenerateAiCaption}
+                      onClick={() => handleGenerateAiCaption()}
                       disabled={aiBusy}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#C9A24B]/40 text-xs font-medium text-[#A98230] dark:text-[#E7C97A]"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#C9A24B]/40 text-xs font-medium text-[#A98230] dark:text-[#E7C97A] hover:bg-[#C9A24B]/10 transition"
                     >
-                      <Sparkles className="w-3.5 h-3.5" />
+                      {aiBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5" />
+                      )}
                       {aiBusy ? 'Drafting…' : 'AI Caption'}
                     </button>
                   )}
                 </div>
-
-                {aiSuggestions.length > 0 && (
-                  <div className="p-2.5 rounded-xl bg-neutral-50 dark:bg-[#16161B] border border-neutral-200 dark:border-neutral-800 space-y-1.5">
-                    {aiSuggestions.map((s, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => {
-                          setCaption(s);
-                          setAiSuggestions([]);
-                        }}
-                        className="w-full text-left p-2 rounded-lg text-xs hover:bg-neutral-200/70 dark:hover:bg-neutral-800"
-                      >
-                        {s}
-                      </button>
-                    ))}
-                  </div>
-                )}
 
                 {showPollInput && (
                   <div className="p-3 rounded-xl bg-neutral-50 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 space-y-2">
@@ -2410,6 +2421,101 @@ export function ComposerModal({
                     <p className="p-2.5 text-xs font-semibold">{tpl.title}</p>
                   </button>
                 ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ═══════════════════════════════════════════════════ */}
+        {/* AI CAPTION BOTTOM SHEET (100% Local / Offline)      */}
+        {/* ═══════════════════════════════════════════════════ */}
+        {showAiSheet && (
+          <div
+            className="absolute inset-0 z-50 bg-black/70 backdrop-blur-[2px] flex items-end justify-center"
+            onClick={() => setShowAiSheet(false)}
+          >
+            <div
+              className="w-full max-h-[82%] rounded-t-3xl bg-white dark:bg-[#141519] text-neutral-900 dark:text-white border-t border-neutral-200 dark:border-white/10 flex flex-col overflow-hidden shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 pt-4 pb-3 border-b border-neutral-100 dark:border-white/10 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-full bg-[#C9A24B]/15 text-[#C9A24B] flex items-center justify-center shrink-0">
+                    <Sparkles className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold truncate">AI Caption Ideas</h3>
+                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                      Pick a style — hashtags included
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={aiBusy}
+                    onClick={() => {
+                      const next = aiSeedOffset + 1;
+                      setAiSeedOffset(next);
+                      handleGenerateAiCaption(next);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-neutral-100 dark:bg-white/10 text-[11px] font-medium hover:bg-neutral-200 dark:hover:bg-white/15 disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${aiBusy ? 'animate-spin' : ''}`} />
+                    More
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAiSheet(false)}
+                    className="p-1.5 rounded-full hover:bg-neutral-100 dark:hover:bg-white/10"
+                    aria-label="Close AI Caption"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-4 overflow-y-auto space-y-2.5">
+                {aiBusy ? (
+                  <div className="py-10 flex flex-col items-center justify-center gap-3 text-center">
+                    <Loader2 className="w-6 h-6 text-[#C9A24B] animate-spin" />
+                    <div>
+                      <p className="text-sm font-medium">Creating ready captions…</p>
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
+                        Funny · Emotional · Attitude · Love · Trending
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  aiSuggestions.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setCaption(opt.fullCaption);
+                        setShowAiSheet(false);
+                        flashNotice(`${opt.style} caption added`);
+                      }}
+                      className="w-full text-left p-3.5 rounded-2xl bg-neutral-50 dark:bg-[#1D1E24] border border-neutral-200 dark:border-white/10 hover:border-[#C9A24B] hover:bg-[#C9A24B]/5 transition group"
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#C9A24B]/15 text-[#A98230] dark:text-[#E7C97A]">
+                          <span>{opt.emoji}</span>
+                          {opt.style}
+                        </span>
+                        <span className="text-[11px] font-medium text-[#C9A24B] opacity-80 group-hover:opacity-100">
+                          Tap to use
+                        </span>
+                      </div>
+                      <p className="text-[13px] leading-relaxed text-neutral-800 dark:text-neutral-100">
+                        {opt.text}
+                      </p>
+                      <p className="mt-2 text-[11px] leading-snug text-[#A98230] dark:text-[#E7C97A]/90 break-words">
+                        {opt.hashtags.join(' ')}
+                      </p>
+                    </button>
+                  ))
+                )}
               </div>
             </div>
           </div>
