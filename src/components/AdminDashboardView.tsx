@@ -48,6 +48,7 @@ import { OperationType, db, handleFirestoreError } from '../lib/db';
 import { invalidateAudioTracksCache } from './ReelMediaPlayer';
 import { AdminSongPreviewBar } from './AdminSongPreviewBar';
 import { MigrationPanel } from './MigrationPanel';
+import { StorageCapacityPanel } from './StorageCapacityPanel';
 import { isDemoAudioTrack, isValidRemoteAudioUrl, stopAudioPreview } from '../lib/audioCatalog';
 import { uploadAudioToStorage, uploadPhotoToStorage } from '../lib/storage';
 import { formatCompactNumber, formatRelativeTime } from '../lib/media';
@@ -79,6 +80,7 @@ type AdminTab =
   | 'golden_star'
   | 'moderation'
   | 'settings'
+  | 'storage'
   | 'migration'
   | 'audit';
 
@@ -772,6 +774,7 @@ export function AdminDashboardView() {
           { id: 'golden_star', label: `Golden Star (${pendingVerifications})` },
           { id: 'moderation', label: `Moderation (${openReports})` },
           { id: 'settings', label: 'App & QR Settings' },
+          { id: 'storage', label: 'Storage & Capacity' },
           { id: 'migration', label: 'SQL Migration & Verify' },
           { id: 'audit', label: 'Audit Logs' },
         ] as const).map((item) => (
@@ -1666,6 +1669,9 @@ export function AdminDashboardView() {
           </button>
         </div>
       )}
+
+      {/* ─── STORAGE & CAPACITY (ADMIN ONLY) ─── */}
+      {tab === 'storage' && <StorageCapacityPanel />}
 
       {/* ─── CLOUD SQL MIGRATION & VERIFY ─── */}
       {tab === 'migration' && <MigrationPanel />}
