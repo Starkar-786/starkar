@@ -4,6 +4,7 @@ import {
   Bookmark,
   Camera,
   Check,
+  ChevronDown,
   ChevronRight,
   Copy,
   Crown,
@@ -516,21 +517,27 @@ export function ProfileView({
           )}
         </div>
 
-        <div className="flex flex-col items-center min-w-0">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="font-semibold text-base truncate">{viewedProfile.username}</span>
-            {viewedProfile.isPrivate && <Lock className="w-3.5 h-3.5 text-neutral-500 shrink-0" />}
-            {viewedProfile.isGoldenStar && <GoldenStarBadge verifiedIdentity={viewedProfile.identityVerified} />}
-          </div>
-          {isMe && (
+        <div className="flex items-center justify-center min-w-0">
+          {isMe ? (
             <button
               type="button"
               onClick={() => setSwitchAccountOpen(true)}
-              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#C9A24B] hover:underline mt-0.5"
+              className="group flex items-center gap-1.5 hover:opacity-85 active:scale-95 transition-all focus:outline-none"
+              title="Switch account"
             >
-              <Users className="w-3 h-3" />
-              Switch Account
+              <span className="font-semibold text-base truncate max-w-[200px] sm:max-w-[280px]">
+                {viewedProfile.username}
+              </span>
+              {viewedProfile.isPrivate && <Lock className="w-3.5 h-3.5 text-neutral-500 shrink-0" />}
+              {viewedProfile.isGoldenStar && <GoldenStarBadge verifiedIdentity={viewedProfile.identityVerified} />}
+              <ChevronDown className="w-4 h-4 text-neutral-400 group-hover:text-[#C9A24B] transition-colors shrink-0 stroke-[2.5]" />
             </button>
+          ) : (
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="font-semibold text-base truncate">{viewedProfile.username}</span>
+              {viewedProfile.isPrivate && <Lock className="w-3.5 h-3.5 text-neutral-500 shrink-0" />}
+              {viewedProfile.isGoldenStar && <GoldenStarBadge verifiedIdentity={viewedProfile.identityVerified} />}
+            </div>
           )}
         </div>
 

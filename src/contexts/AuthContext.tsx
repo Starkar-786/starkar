@@ -20,7 +20,7 @@ import {
 } from '../lib/db';
 import { TRANSLATIONS } from '../lib/i18n';
 import { sanitizeUsername } from '../lib/media';
-import { syncCurrentAccountToSaved } from '../lib/accountSwitcher';
+import { snapshotActiveSession, syncCurrentAccountToSaved } from '../lib/accountSwitcher';
 import type {
   AdminRoleName,
   AppLanguage,
@@ -913,12 +913,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async () => {
     try {
+      snapshotActiveSession(authUser?.uid);
       window.localStorage.removeItem('starkar_active_route');
     } catch {
       // ignore
     }
-    const supabase = await ensureSupabase();
-    await supabase.auth.signOut();
+    try {
+      const supabase = await ensureSupabase();
+      await supabase.auth.signOut({ scope: 'local' });
+    } catch {
+      try {
+        window.localStorage.removeItem('starkar-supabase-auth');
+      } catch {}
+    }
   };
 
   return (

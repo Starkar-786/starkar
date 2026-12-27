@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Check, MoreVertical, Plus, Trash2, Users, X } from 'lucide-react';
+import { AlertCircle, Check, MoreVertical, Plus, Trash2, Users, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { getSavedAccounts, removeSavedAccount, type SavedAccount } from '../lib/accountSwitcher';
+import {
+  getSavedAccounts,
+  removeSavedAccount,
+  saveAccount,
+  snapshotActiveSession,
+  type SavedAccount,
+} from '../lib/accountSwitcher';
 import { Avatar } from './BrandMark';
 import { ensureSupabase } from '../lib/supabase';
 
@@ -16,12 +22,14 @@ export function SwitchAccountModal({ isOpen, onClose, onOpenAuthForAdd }: Switch
   const [accounts, setAccounts] = useState<SavedAccount[]>(getSavedAccounts);
   const [menuUid, setMenuUid] = useState<string | null>(null);
   const [switchingUid, setSwitchingUid] = useState<string | null>(null);
+  const [switchError, setSwitchError] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setAccounts(getSavedAccounts());
       setMenuUid(null);
       setSwitchingUid(null);
+      setSwitchError(null);
     }
   }, [isOpen]);
 
@@ -33,30 +41,88 @@ export function SwitchAccountModal({ isOpen, onClose, onOpenAuthForAdd }: Switch
       return;
     }
     setSwitchingUid(acc.uid);
+    setSwitchError(null);
+
     try {
-      const supabase = await ensureSupabase();
-      // If we have saved session token or if we can restore via Supabase storage/local auth
-      // In Supabase js client, multi-session isn't built-in simultaneously, but if user previously logged in,
-      // Supabase stores tokens in localStorage or we can prompt sign in / restore if token available.
-      // Alternatively, let's trigger supabase.auth.setSession if token stored, or open login flow.
-      if (acc.refreshToken) {
-        const { error } = await supabase.auth.setSession({
-          refresh_token: acc.refreshToken,
-          access_token: acc.accessToken || '',
-        });
-        if (!error) {
-          window.location.reload();
-          return;
+      // 1. Snapshot the current account's latest session before switching
+      snapshotActiveSession(authUser?.uid);
+
+      let refreshToken = acc.refreshToken;
+      let accessToken = acc.accessToken;
+
+      if (acc.rawSession) {
+        try {
+          const parsed = JSON.parse(acc.rawSession);
+          if (parsed.refresh_token) refreshToken = parsed.refresh_token;
+          if (parsed.access_token) accessToken = parsed.access_token;
+          window.localStorage.setItem('starkar-supabase-auth', acc.rawSession);
+        } catch {
+          // ignore
         }
       }
-      // Fallback: if token expired or missing, trigger AuthFlow for that email
-      onClose();
-      if (onOpenAuthForAdd) onOpenAuthForAdd();
-    } catch {
-      onClose();
-      if (onOpenAuthForAdd) onOpenAuthForAdd();
+
+      const supabase = await ensureSupabase();
+
+      if (refreshToken) {
+        const { data, error } = await supabase.auth.setSession({
+          refresh_token: refreshToken,
+          access_token: accessToken || '',
+        });
+
+        if (!error && data?.session) {
+          const freshRaw = window.localStorage.getItem('starkar-supabase-auth') || JSON.stringify(data.session);
+          saveAccount({
+            ...acc,
+            rawSession: freshRaw,
+            refreshToken: data.session.refresh_token,
+            accessToken: data.session.access_token,
+            lastActiveAt: Date.now(),
+          });
+          window.localStorage.setItem('starkar_active_route', 'feed');
+          window.location.reload();
+          return;
+        } else if (error) {
+          console.warn('[STARKAR SwitchAccount] setSession error:', error.message);
+        }
+      }
+
+      // Check if session in localStorage is already valid for target account
+      const checkRes = await supabase.auth.getSession();
+      if (checkRes.data?.session?.user?.id === acc.uid) {
+        window.localStorage.setItem('starkar_active_route', 'feed');
+        window.location.reload();
+        return;
+      }
+
+      // Only show error if token is truly expired/invalid, without booting user to login page
+      setSwitchError(`Session for @${acc.username || 'user'} has expired. Please log in again.`);
+    } catch (err) {
+      console.error('[STARKAR SwitchAccount] Switch exception:', err);
+      setSwitchError(`Unable to switch to @${acc.username || 'user'}.`);
     } finally {
       setSwitchingUid(null);
+    }
+  };
+
+  const handleAddAccount = async () => {
+    snapshotActiveSession(authUser?.uid);
+    try {
+      const supabase = await ensureSupabase();
+      await supabase.auth.signOut({ scope: 'local' });
+    } catch {
+      try {
+        window.localStorage.removeItem('starkar-supabase-auth');
+      } catch {}
+    }
+    try {
+      window.localStorage.removeItem('starkar_active_route');
+    } catch {}
+
+    onClose();
+    if (onOpenAuthForAdd) {
+      onOpenAuthForAdd();
+    } else {
+      window.location.reload();
     }
   };
 
@@ -153,12 +219,25 @@ export function SwitchAccountModal({ isOpen, onClose, onOpenAuthForAdd }: Switch
           })}
         </div>
 
+        {switchError && (
+          <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-xs text-red-500 flex items-center justify-between gap-2 animate-in fade-in">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span className="truncate">{switchError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleAddAccount}
+              className="font-bold underline shrink-0 hover:text-white"
+            >
+              Log in
+            </button>
+          </div>
+        )}
+
         <button
           type="button"
-          onClick={() => {
-            onClose();
-            if (onOpenAuthForAdd) onOpenAuthForAdd();
-          }}
+          onClick={handleAddAccount}
           className="w-full py-3 rounded-xl border-2 border-dashed border-[#C9A24B]/50 hover:border-[#C9A24B] text-[#C9A24B] text-xs font-semibold flex items-center justify-center gap-2 transition-all hover:bg-[#C9A24B]/5"
         >
           <Plus className="w-4 h-4" />
