@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, MoreVertical, Plus, Trash2, Users, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { getSavedAccounts, removeSavedAccount, type SavedAccount } from '../lib/accountSwitcher';
@@ -16,6 +16,14 @@ export function SwitchAccountModal({ isOpen, onClose, onOpenAuthForAdd }: Switch
   const [accounts, setAccounts] = useState<SavedAccount[]>(getSavedAccounts);
   const [menuUid, setMenuUid] = useState<string | null>(null);
   const [switchingUid, setSwitchingUid] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setAccounts(getSavedAccounts());
+      setMenuUid(null);
+      setSwitchingUid(null);
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 

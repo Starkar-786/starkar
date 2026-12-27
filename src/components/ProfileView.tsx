@@ -1510,7 +1510,7 @@ export function ProfileView({
         isOpen={switchAccountOpen}
         onClose={() => setSwitchAccountOpen(false)}
         onOpenAuthForAdd={() => {
-          window.location.href = window.location.origin;
+          void logout();
         }}
       />
     </div>

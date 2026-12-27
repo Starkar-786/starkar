@@ -31,9 +31,16 @@ export function saveAccount(account: SavedAccount): void {
   try {
     const list = getSavedAccounts();
     const existingIdx = list.findIndex((a) => a.uid === account.uid);
-    const updated = { ...account, lastActiveAt: Date.now() };
+    const existing = existingIdx >= 0 ? list[existingIdx] : null;
+    const updated: SavedAccount = {
+      ...existing,
+      ...account,
+      refreshToken: account.refreshToken || existing?.refreshToken,
+      accessToken: account.accessToken || existing?.accessToken,
+      lastActiveAt: Date.now(),
+    };
     if (existingIdx >= 0) {
-      list[existingIdx] = { ...list[existingIdx], ...updated };
+      list[existingIdx] = updated;
     } else {
       list.unshift(updated);
     }
@@ -72,10 +79,18 @@ export async function syncCurrentAccountToSaved(supabaseUser: SupabaseUser | nul
     (typeof meta.picture === 'string' && meta.picture) ||
     null;
 
-  // Attempt to fetch username from profile if possible
+  let refreshToken: string | undefined = undefined;
+  let accessToken: string | undefined = undefined;
   let username: string | null = null;
+
   try {
     const sb = await ensureSupabase();
+    const { data: sessionData } = await sb.auth.getSession();
+    if (sessionData?.session?.user?.id === supabaseUser.id) {
+      refreshToken = sessionData.session.refresh_token;
+      accessToken = sessionData.session.access_token;
+    }
+
     const { data } = await sb
       .from('app_documents')
       .select('data')
@@ -95,6 +110,8 @@ export async function syncCurrentAccountToSaved(supabaseUser: SupabaseUser | nul
     displayName,
     avatarUrl,
     username: username || supabaseUser.email?.split('@')[0] || 'user',
+    refreshToken,
+    accessToken,
     lastActiveAt: Date.now(),
   });
 }
