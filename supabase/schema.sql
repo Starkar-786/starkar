@@ -232,12 +232,31 @@ create table if not exists public.profiles (
   "followingCount" integer not null default 0,
   "postsCount" integer not null default 0,
   "reelsCount" integer not null default 0,
+  is_online boolean not null default false,
+  last_seen timestamptz,
   status text not null default 'active',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
+create index if not exists idx_profiles_online_last_seen
+  on public.profiles (is_online, last_seen desc);
+
 alter table public.profiles enable row level security;
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'profiles'
+  ) then
+    alter publication supabase_realtime add table public.profiles;
+  end if;
+end;
+$$;
 
 drop policy if exists "Public read profiles" on public.profiles;
 create policy "Public read profiles"

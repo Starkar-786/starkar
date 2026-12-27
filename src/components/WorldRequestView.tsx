@@ -662,14 +662,17 @@ export function WorldRequestView({
       });
 
       const presenceSnap = await getDocs(
-        query(collection(db, 'presence'), where('isOnline', '==', true), limit(50))
+        query(collection(db, 'presence'), limit(100))
       );
-      const cutoff = Date.now() - 3 * 60 * 1000;
+      const cutoff = Date.now() - 2 * 60 * 1000;
       const list: PresenceDoc[] = [];
       presenceSnap.forEach((d) => {
         const p = d.data() as PresenceDoc;
-        const lastMs = p.lastActiveAt?.toMillis?.() ?? 0;
-        if (followerIds.has(p.uid) && lastMs >= cutoff) {
+        const onlineFlag = typeof p.is_online === 'boolean' ? p.is_online : p.isOnline === true;
+        const seenFromIso = typeof p.last_seen === 'string' ? Date.parse(p.last_seen) : 0;
+        const seenFromTs = p.lastActiveAt?.toMillis?.() ?? 0;
+        const lastMs = Math.max(Number.isFinite(seenFromIso) ? seenFromIso : 0, seenFromTs);
+        if (onlineFlag && followerIds.has(p.uid) && lastMs >= cutoff && p.showActivityStatus !== false) {
           list.push(p);
         }
       });

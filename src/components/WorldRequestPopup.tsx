@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   arrayUnion,
   collection,
@@ -13,6 +13,7 @@ import {
   where,
 } from '../lib/db';
 import { db } from '../lib/db';
+import { usePresenceHeartbeat } from '../lib/presence';
 import { useAuth } from '../contexts/AuthContext';
 import type { WorldMode, WorldRequest, WorldRoom } from '../lib/types';
 import { Avatar } from './BrandMark';
@@ -34,65 +35,9 @@ export function WorldRequestPopup({ currentRoomId, onJoinedRoom }: WorldRequestP
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<string>('');
-  const heartbeatRef = useRef<number | null>(null);
 
-  // Global online presence heartbeat (pauses when tab is hidden)
-  useEffect(() => {
-    if (!profile?.uid) return;
-    const presenceRef = doc(db, 'presence', profile.uid);
-
-    const writePresence = (isOnline: boolean) => {
-      void setDoc(
-        presenceRef,
-        {
-          uid: profile.uid,
-          displayName: (profile.displayName || 'Creator').slice(0, 60),
-          username: (profile.username || 'user').slice(0, 30),
-          avatarUrl: profile.avatarUrl || '',
-          isOnline,
-          lastActiveAt: serverTimestamp(),
-        },
-        { merge: true }
-      ).catch(() => {
-        // Silent best-effort presence update
-      });
-    };
-
-    const startHeartbeat = () => {
-      if (heartbeatRef.current) window.clearInterval(heartbeatRef.current);
-      if (document.visibilityState === 'visible') {
-        writePresence(true);
-        heartbeatRef.current = window.setInterval(() => {
-          if (document.visibilityState === 'visible') writePresence(true);
-        }, 45000);
-      }
-    };
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        startHeartbeat();
-      } else {
-        if (heartbeatRef.current) {
-          window.clearInterval(heartbeatRef.current);
-          heartbeatRef.current = null;
-        }
-        writePresence(false);
-      }
-    };
-
-    const handlePageHide = () => writePresence(false);
-
-    startHeartbeat();
-    document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('pagehide', handlePageHide);
-
-    return () => {
-      if (heartbeatRef.current) window.clearInterval(heartbeatRef.current);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('pagehide', handlePageHide);
-      writePresence(false);
-    };
-  }, [profile?.uid, profile?.displayName, profile?.username, profile?.avatarUrl]);
+  // Global real-time online presence heartbeat (30s interval, 2m idle timeout, instant offline on hide/close)
+  usePresenceHeartbeat(profile);
 
   // Listen for open World Requests & invites in real time
   useEffect(() => {

@@ -55,6 +55,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { OperationType, db, handleFirestoreError } from '../lib/db';
 import { uploadPhotoToStorage } from '../lib/storage';
 import { formatCompactNumber, isVideoMedia, sanitizeUsername } from '../lib/media';
+import { formatLastSeen, usePresenceMap } from '../lib/presence';
 import type { NavRoute, Post, PublicProfile, Reel } from '../lib/types';
 import { syncProfileUpdate } from '../lib/profileSync';
 import { Avatar, GoldenStarBadge, GoldenStarSvg } from './BrandMark';
@@ -97,6 +98,7 @@ export function ProfileView({
   const [highlightTitle, setHighlightTitle] = useState('');
   const [switchAccountOpen, setSwitchAccountOpen] = useState(false);
   const [toast, setToast] = useState('');
+  const { isOnline: isPresenceOnline, getLastSeen, nowMs: presenceNowMs } = usePresenceMap();
 
   // Profile visitors (#1) & followers/following list modal
   const [visitors, setVisitors] = useState<Array<{ id: string; viewerId: string; viewerUsername: string; viewerDisplayName: string; viewerAvatarUrl?: string; visitCount: number }>>([]);
@@ -576,28 +578,50 @@ export function ProfileView({
                 </div>
               )
             )}
-            <Avatar src={viewedProfile.avatarUrl} name={viewedProfile.displayName} size="xl" hasStoryRing />
-            {isMe && (
-              <button
-                onClick={() => onOpenComposer?.('story')}
-                aria-label="Add story"
-                className="absolute bottom-0 right-0 w-7 h-7 rounded-full gold-gradient-bg text-[#09090B] flex items-center justify-center border-2 border-white dark:border-[#111114]"
-              >
-                <Plus className="w-4 h-4" />
-              </button>
-            )}
+            <div className="relative">
+              <Avatar src={viewedProfile.avatarUrl} name={viewedProfile.displayName} size="xl" hasStoryRing />
+              {isMe ? (
+                <button
+                  onClick={() => onOpenComposer?.('story')}
+                  aria-label="Add story"
+                  className="absolute bottom-0 right-0 w-7 h-7 rounded-full gold-gradient-bg text-[#09090B] flex items-center justify-center border-2 border-white dark:border-[#111114]"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              ) : (
+                isPresenceOnline(viewedProfile.uid, viewedProfile.showActivityStatus) && (
+                  <span
+                    className="w-4 h-4 rounded-full bg-emerald-500 border-2 border-white dark:border-[#111114] absolute bottom-1 right-1"
+                    title="Online"
+                  />
+                )
+              )}
+            </div>
           </div>
 
           {/* Name + Compact Stats Row */}
           <div className="flex-1 min-w-0 space-y-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <h1 className="font-display text-2xl sm:text-3xl font-semibold truncate">{viewedProfile.displayName}</h1>
-              {viewedProfile.isGoldenStar && <GoldenStarBadge verifiedIdentity={viewedProfile.identityVerified} />}
-              {viewedProfile.isMonetized && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-semibold">
-                  <Wallet className="w-3 h-3" /> Monetized
-                </span>
-              )}
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <h1 className="font-display text-2xl sm:text-3xl font-semibold truncate">{viewedProfile.displayName}</h1>
+                {viewedProfile.isGoldenStar && <GoldenStarBadge verifiedIdentity={viewedProfile.identityVerified} />}
+                {viewedProfile.isMonetized && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-semibold">
+                    <Wallet className="w-3 h-3" /> Monetized
+                  </span>
+                )}
+              </div>
+              {!isMe && (() => {
+                const onlineNow = isPresenceOnline(viewedProfile.uid, viewedProfile.showActivityStatus);
+                const lastSeenMs = viewedProfile.showActivityStatus !== false ? getLastSeen(viewedProfile.uid) : 0;
+                if (onlineNow) {
+                  return <p className="text-[11px] font-medium text-emerald-500">Online</p>;
+                }
+                if (lastSeenMs > 0) {
+                  return <p className="text-[11px] text-neutral-500">{formatLastSeen(lastSeenMs, presenceNowMs)}</p>;
+                }
+                return null;
+              })()}
             </div>
 
             <div className="grid grid-cols-3 gap-2 max-w-xs">

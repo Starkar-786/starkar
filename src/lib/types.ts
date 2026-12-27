@@ -49,6 +49,8 @@ export interface PublicProfile {
   allowComments?: boolean;
   allowStoryReplies?: boolean;
   showActivityStatus?: boolean;
+  is_online?: boolean;
+  last_seen?: string | Timestamp | null;
   status: 'active' | 'suspended' | 'banned';
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -487,7 +489,10 @@ export interface PresenceDoc {
   displayName: string;
   username: string;
   avatarUrl?: string;
+  showActivityStatus?: boolean;
   isOnline: boolean;
+  is_online?: boolean;
+  last_seen?: string | Timestamp | null;
   lastActiveAt?: Timestamp | null;
 }
 

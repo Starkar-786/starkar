@@ -50,6 +50,7 @@ import {
 import { decryptLockMessage, encryptLockMessage, hashLockPin } from '../lib/crypto';
 import { OperationType, db, handleFirestoreError } from '../lib/db';
 import { formatRelativeTime, isVideoMedia } from '../lib/media';
+import { formatLastSeen, usePresenceMap } from '../lib/presence';
 import type { ChatMessage, Conversation, CustomChatTheme, PublicProfile } from '../lib/types';
 import { Avatar } from './BrandMark';
 import { FullscreenMediaModal, type FullscreenLookup } from './FullscreenMediaModal';
@@ -209,6 +210,7 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
   const [selectedParticipantIds, setSelectedParticipantIds] = useState<string[]>([]);
   const [notice, setNotice] = useState('');
   const [toast, setToast] = useState('');
+  const { isOnline: isPresenceOnline, getLastSeen, nowMs: presenceNowMs } = usePresenceMap();
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -792,10 +794,8 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
   };
 
   const isUserOnline = (u: PublicProfile | null): boolean => {
-    if (!u || u.showActivityStatus === false) return false;
-    const ts = u.updatedAt;
-    if (!ts || typeof ts.toMillis !== 'function') return false;
-    return Date.now() - ts.toMillis() < 24 * 60 * 60 * 1000;
+    if (!u) return false;
+    return isPresenceOnline(u.uid, u.showActivityStatus);
   };
 
   const isConvUnread = (c: Conversation): boolean => {
@@ -1077,7 +1077,11 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
                           </div>
                           <p className="text-[11px] text-neutral-500 truncate">
                             {activeOther?.username ? `@${activeOther.username}` : `${activeConv.participantIds.length} participants`}
-                            {activeOnline ? ' · Active' : ''}
+                            {activeOnline
+                              ? ' · Online'
+                              : activeOther && activeOther.showActivityStatus !== false && getLastSeen(activeOther.uid) > 0
+                                ? ` · ${formatLastSeen(getLastSeen(activeOther.uid), presenceNowMs)}`
+                                : ''}
                             {activeConv.disappearingHours > 0 ? ` · ${activeConv.disappearingHours}h timer` : ''}
                             {activeConv.isHidden ? ' · Hidden Vault' : ''}
                           </p>

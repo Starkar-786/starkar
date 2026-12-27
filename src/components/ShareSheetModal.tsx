@@ -30,6 +30,7 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { ensureDirectConversation } from '../lib/conversations';
 import { db } from '../lib/db';
+import { usePresenceMap } from '../lib/presence';
 import { createStoryRecord } from '../lib/stories';
 import type { PublicProfile } from '../lib/types';
 import { Avatar } from './BrandMark';
@@ -76,6 +77,7 @@ export function ShareSheetModal({
   const [sending, setSending] = useState(false);
   const [addingStory, setAddingStory] = useState(false);
   const [localToast, setLocalToast] = useState('');
+  const { isOnline } = usePresenceMap();
 
   const shareUrl = useMemo(() => {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -140,11 +142,7 @@ export function ShareSheetModal({
     }
   };
 
-  const isRecentlyActive = (u: PublicProfile) => {
-    const ts = u.updatedAt;
-    if (!ts || typeof ts.toMillis !== 'function') return false;
-    return Date.now() - ts.toMillis() < 24 * 60 * 60 * 1000;
-  };
+  const isRecentlyActive = (u: PublicProfile) => isOnline(u.uid, u.showActivityStatus);
 
   const handleSendToSelected = async () => {
     if (!profile || selectedIds.length === 0 || sending) return;

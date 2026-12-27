@@ -3,12 +3,14 @@ import { Search } from 'lucide-react';
 import { collection, getDocs, limit, orderBy, query, where } from '../lib/db';
 import { db } from '../lib/db';
 import { formatCompactNumber } from '../lib/media';
+import { usePresenceMap } from '../lib/presence';
 import { useAuth } from '../contexts/AuthContext';
 import type { Post, PublicProfile } from '../lib/types';
 import { Avatar, GoldenStarBadge } from './BrandMark';
 
 export function ExploreView({ onViewProfile }: { onViewProfile: (uid: string) => void }) {
   const { profile } = useAuth();
+  const { isOnline } = usePresenceMap();
   const [searchText, setSearchText] = useState('');
   const [category, setCategory] = useState<'all' | 'creators' | 'posts' | 'verified'>('all');
   const [profiles, setProfiles] = useState<PublicProfile[]>([]);
@@ -197,7 +199,15 @@ export function ExploreView({ onViewProfile }: { onViewProfile: (uid: string) =>
                       onClick={() => onViewProfile(p.uid)}
                       className="text-left p-4 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111114] hover:border-[#C9A24B]/60 transition-colors flex items-center gap-3.5"
                     >
-                      <Avatar src={p.avatarUrl} name={p.displayName} size="lg" />
+                      <div className="relative shrink-0">
+                        <Avatar src={p.avatarUrl} name={p.displayName} size="lg" />
+                        {isOnline(p.uid, p.showActivityStatus) && (
+                          <span
+                            className="w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-white dark:border-[#111114] absolute bottom-0 right-0"
+                            title="Online"
+                          />
+                        )}
+                      </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <span className="text-sm font-semibold truncate">{p.displayName}</span>
