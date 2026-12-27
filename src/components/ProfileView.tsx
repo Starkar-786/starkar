@@ -53,6 +53,7 @@ import { OperationType, db, handleFirestoreError } from '../lib/db';
 import { uploadPhotoToStorage } from '../lib/storage';
 import { formatCompactNumber, isVideoMedia, sanitizeUsername } from '../lib/media';
 import type { NavRoute, Post, PublicProfile, Reel } from '../lib/types';
+import { syncProfileUpdate } from '../lib/profileSync';
 import { Avatar, GoldenStarBadge, GoldenStarSvg } from './BrandMark';
 import { FullscreenMediaModal } from './FullscreenMediaModal';
 
@@ -207,6 +208,31 @@ export function ProfileView({
       .then((snap) => setUserReels(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Reel, 'id'>) }))))
       .catch(() => {});
   }, [uid, myProfile, isMe]);
+ 
+  useEffect(() => {
+    const handleProfileUpdateEvent = (e: Event) => {
+      const custom = e as CustomEvent<{
+        uid: string;
+        username: string;
+        displayName: string;
+        avatarUrl?: string;
+      }>;
+      if (custom.detail && (custom.detail.uid === uid || (isMe && custom.detail.uid === myProfile?.uid))) {
+        setViewedProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                username: custom.detail.username,
+                displayName: custom.detail.displayName,
+                ...(custom.detail.avatarUrl ? { avatarUrl: custom.detail.avatarUrl } : {}),
+              }
+            : prev,
+        );
+      }
+    };
+    window.addEventListener('starkar:profile-updated', handleProfileUpdateEvent);
+    return () => window.removeEventListener('starkar:profile-updated', handleProfileUpdateEvent);
+  }, [uid, isMe, myProfile?.uid]);
 
   useEffect(() => {
     if (isMe && activeTab === 'saved' && privateData?.savedPostIds?.length) {
@@ -316,7 +342,7 @@ export function ProfileView({
         }
       }
 
-      await updateDoc(doc(db, 'profiles', myProfile.uid), {
+      await syncProfileUpdate(myProfile.uid, {
         username: normalized,
         displayName: editName.trim().slice(0, 60),
         bio: editBio.trim().slice(0, 240),
@@ -324,11 +350,29 @@ export function ProfileView({
         website: editWebsite.trim().slice(0, 200),
         profileMusicTitle: editMusic.trim().slice(0, 80),
         isPrivate: editPrivate,
-        avatarUrl: editAvatar.slice(0, 180000),
-        coverUrl: editCover.slice(0, 180000),
+        avatarUrl: editAvatar.slice(0, 180000) || myProfile.avatarUrl,
+        coverUrl: editCover.slice(0, 180000) || myProfile.coverUrl,
         bioLinks: editBioLinks.slice(0, 10),
-        updatedAt: serverTimestamp(),
       });
+
+      // Immediately sync local viewedProfile state so changes appear on screen with 0ms delay
+      setViewedProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              username: normalized,
+              displayName: editName.trim().slice(0, 60),
+              bio: editBio.trim().slice(0, 240),
+              location: editLocation.trim().slice(0, 80),
+              website: editWebsite.trim().slice(0, 200),
+              profileMusicTitle: editMusic.trim().slice(0, 80),
+              isPrivate: editPrivate,
+              avatarUrl: editAvatar.slice(0, 180000) || prev.avatarUrl,
+              coverUrl: editCover.slice(0, 180000) || prev.coverUrl,
+              bioLinks: editBioLinks.slice(0, 10),
+            }
+          : prev,
+      );
 
       if (editPayoutQr !== (privateData?.payoutQrUrl || '') || editPayoutUpi.trim() !== (privateData?.payoutUpiId || '')) {
         await updatePrivatePrefs({

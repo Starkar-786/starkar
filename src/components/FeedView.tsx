@@ -21,6 +21,9 @@ import {
   Send,
   Share2,
   Trash2,
+  Volume2,
+  VolumeX,
+  Music,
   X,
 } from 'lucide-react';
 import {
@@ -47,11 +50,19 @@ import { OperationType, db, handleFirestoreError } from '../lib/db';
 import { formatCompactNumber, formatRelativeTime, isVideoMedia } from '../lib/media';
 import { subscribeActiveStories, updateStoryRecord } from '../lib/stories';
 import { recordUniqueStoryView, recordUniqueView } from '../lib/views';
+import {
+  getSharedAudioElement,
+  isValidRemoteAudioUrl,
+  resolveCatalogTrack,
+  resolvePlayableAudioUrl,
+  stopAudioPreview,
+  type AudioTrackItem,
+} from '../lib/audioCatalog';
 import type { CommentItem, Post, PublicProfile, Reel, Story, StoryReactionUser } from '../lib/types';
 import { Avatar, GoldenStarBadge } from './BrandMark';
 import { FullscreenMediaModal } from './FullscreenMediaModal';
 import { LikesViewsModal } from './LikesViewsModal';
-import { ReelMediaPlayer } from './ReelMediaPlayer';
+import { ReelMediaPlayer, loadActiveAudioTracks } from './ReelMediaPlayer';
 import { ShareSheetModal } from './ShareSheetModal';
 
 const STORY_EMOJIS = ['🔥', '😍', '👏', '😂', '😮', '❤️'] as const;
@@ -94,6 +105,9 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
   const [storyReplyText, setStoryReplyText] = useState('');
   const [storyReplySending, setStoryReplySending] = useState(false);
   const [storyReplyFocused, setStoryReplyFocused] = useState(false);
+  const [catalogTracks, setCatalogTracks] = useState<AudioTrackItem[]>([]);
+  const storyAudioRef = useRef<HTMLAudioElement | null>(null);
+  const storyVideoRef = useRef<HTMLVideoElement | null>(null);
   const storyTouchStartYRef = useRef<number | null>(null);
 
   const [playingFeedReelId, setPlayingFeedReelId] = useState<string | null>(null);
@@ -275,6 +289,64 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
       window.clearInterval(schedTimer);
     };
   }, [profile]);
+
+  // Load audio tracks catalog for resolving story audio if only track title was saved
+  useEffect(() => {
+    void loadActiveAudioTracks().then((tracks) => setCatalogTracks(tracks));
+  }, []);
+
+  // Listen to profile updates so feed posts, reels, and stories reflect new usernames immediately
+  useEffect(() => {
+    const handleProfileUpdateEvent = (e: Event) => {
+      const custom = e as CustomEvent<{
+        uid: string;
+        username: string;
+        displayName: string;
+        avatarUrl?: string;
+      }>;
+      if (custom.detail?.uid) {
+        const u = custom.detail;
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.authorId === u.uid
+              ? {
+                  ...p,
+                  authorUsername: u.username,
+                  authorDisplayName: u.displayName,
+                  ...(u.avatarUrl ? { authorAvatarUrl: u.avatarUrl } : {}),
+                }
+              : p,
+          ),
+        );
+        setReels((prev) =>
+          prev.map((r) =>
+            r.authorId === u.uid
+              ? {
+                  ...r,
+                  authorUsername: u.username,
+                  authorDisplayName: u.displayName,
+                  ...(u.avatarUrl ? { authorAvatarUrl: u.avatarUrl } : {}),
+                }
+              : r,
+          ),
+        );
+        setStories((prev) =>
+          prev.map((s) =>
+            s.authorId === u.uid
+              ? {
+                  ...s,
+                  authorUsername: u.username,
+                  authorDisplayName: u.displayName,
+                  ...(u.avatarUrl ? { authorAvatarUrl: u.avatarUrl } : {}),
+                }
+              : s,
+          ),
+        );
+      }
+    };
+    window.addEventListener('starkar:profile-updated', handleProfileUpdateEvent);
+    return () => window.removeEventListener('starkar:profile-updated', handleProfileUpdateEvent);
+  }, []);
 
   // #2 Story Screenshot Notification listener (PrintScreen / Cmd+Shift+3/4/5)
   useEffect(() => {
@@ -686,7 +758,38 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
     }
   };
 
+  // Stop any story audio immediately and completely
+  const stopStoryAudio = () => {
+    if (storyAudioRef.current) {
+      const aud = storyAudioRef.current;
+      aud.pause();
+      aud.currentTime = 0;
+      aud.removeAttribute('src');
+      try {
+        aud.load();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const handleCloseStory = () => {
+    stopStoryAudio();
+    setActiveStory(null);
+    setShowStoryInsights(false);
+  };
+
   const openStoryAt = (story: Story) => {
+    // 1. Immediately stop any previous story song
+    stopStoryAudio();
+
+    // 2. Stop any background feed reels and audio previews
+    setPlayingFeedReelId(null);
+    stopAudioPreview();
+    const shared = getSharedAudioElement();
+    if (shared) shared.pause();
+
+    // 3. Set active story & reset viewer state
     setActiveStory(story);
     setShowStoryInsights(false);
     setStoryProgress(0);
@@ -771,14 +874,116 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
     ? activeStoryGroupList.findIndex((s) => s.id === activeStory.id)
     : -1;
 
+  // Resolve direct or catalog audio URL for the currently viewed story
+  const resolvedStoryAudioUrl = useMemo(() => {
+    if (!activeStory) return '';
+    const direct = (activeStory.audioUrl || '').trim();
+    if (direct && isValidRemoteAudioUrl(direct)) {
+      return resolvePlayableAudioUrl(direct);
+    }
+    if (activeStory.audioTrack) {
+      const matched = resolveCatalogTrack(undefined, activeStory.audioTrack, catalogTracks);
+      if (matched?.audioUrl && isValidRemoteAudioUrl(matched.audioUrl)) {
+        return resolvePlayableAudioUrl(matched.audioUrl);
+      }
+    }
+    return '';
+  }, [activeStory, catalogTracks]);
+
+  // Unified audio controller for Story Viewer: guarantees only current story song plays and stops on change/close
+  useEffect(() => {
+    if (!storyAudioRef.current) {
+      storyAudioRef.current = new Audio();
+      storyAudioRef.current.loop = true;
+      storyAudioRef.current.preload = 'auto';
+    }
+    const aud = storyAudioRef.current;
+
+    if (!activeStory) {
+      stopStoryAudio();
+      return;
+    }
+
+    // Stop background feed reels and previews so only this story audio plays
+    setPlayingFeedReelId(null);
+    stopAudioPreview();
+    const shared = getSharedAudioElement();
+    if (shared) {
+      shared.pause();
+    }
+
+    const isPaused = showStoryInsights || storyReplyFocused;
+
+    if (resolvedStoryAudioUrl) {
+      aud.pause();
+      aud.src = resolvedStoryAudioUrl;
+      aud.currentTime = 0;
+      aud.muted = storyMuted;
+      aud.volume = 1.0;
+      if (!isPaused && !storyMuted) {
+        aud.play().catch(() => {
+          // Browser autoplay restriction will unlock on first tap on story surface
+        });
+      }
+    } else {
+      stopStoryAudio();
+    }
+
+    return () => {
+      stopStoryAudio();
+    };
+  }, [activeStory?.id, resolvedStoryAudioUrl]);
+
+  // Handle play/pause sync when Story Viewer pause state or mute changes
+  useEffect(() => {
+    const aud = storyAudioRef.current;
+    const vid = storyVideoRef.current;
+    if (!activeStory) return;
+    const isPaused = showStoryInsights || storyReplyFocused;
+
+    if (aud && resolvedStoryAudioUrl) {
+      aud.muted = storyMuted;
+      if (isPaused || storyMuted) {
+        aud.pause();
+      } else if (aud.paused) {
+        aud.play().catch(() => {});
+      }
+    }
+
+    if (vid) {
+      vid.muted = storyMuted || Boolean(resolvedStoryAudioUrl);
+      if (isPaused) {
+        vid.pause();
+      } else if (vid.paused) {
+        vid.play().catch(() => {});
+      }
+    }
+  }, [showStoryInsights, storyReplyFocused, storyMuted, activeStory, resolvedStoryAudioUrl]);
+
+  const handleToggleStoryMute = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const nextMuted = !storyMuted;
+    setStoryMuted(nextMuted);
+    const aud = storyAudioRef.current;
+    if (aud && resolvedStoryAudioUrl) {
+      aud.muted = nextMuted;
+      if (!nextMuted && !showStoryInsights && !storyReplyFocused) {
+        void aud.play().catch(() => {});
+      }
+    }
+    const vid = storyVideoRef.current;
+    if (vid) {
+      vid.muted = nextMuted || Boolean(resolvedStoryAudioUrl);
+    }
+  };
+
   const handleStepStory = (dir: -1 | 1) => {
     if (activeStoryIndex < 0) return;
     const nextIdx = activeStoryIndex + dir;
     if (nextIdx >= 0 && nextIdx < activeStoryGroupList.length) {
       openStoryAt(activeStoryGroupList[nextIdx]);
     } else if (dir === 1) {
-      setActiveStory(null);
-      setShowStoryInsights(false);
+      handleCloseStory();
     }
   };
 
@@ -1237,14 +1442,20 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
                       onClick={() => onViewProfile(reel.authorId)}
                       className="flex items-center gap-3 text-left min-w-0"
                     >
-                      <Avatar src={reel.authorAvatarUrl} name={reel.authorDisplayName} size="md" />
+                      <Avatar
+                        src={reel.authorId === profile?.uid ? profile?.avatarUrl || reel.authorAvatarUrl : reel.authorAvatarUrl}
+                        name={reel.authorId === profile?.uid ? profile?.displayName || reel.authorDisplayName : reel.authorDisplayName}
+                        size="md"
+                      />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-sm font-semibold truncate">{reel.authorDisplayName}</span>
+                          <span className="text-sm font-semibold truncate">
+                            {reel.authorId === profile?.uid ? profile?.displayName || reel.authorDisplayName : reel.authorDisplayName}
+                          </span>
                           {reel.authorIsGoldenStar && <GoldenStarBadge />}
                         </div>
                         <div className="flex items-center gap-1.5 text-xs text-neutral-500">
-                          <span>@{reel.authorUsername}</span>
+                          <span>@{reel.authorId === profile?.uid ? profile?.username || reel.authorUsername : reel.authorUsername}</span>
                           <span aria-hidden="true">·</span>
                           <span>{formatRelativeTime(reel.createdAt)}</span>
                         </div>
@@ -1410,16 +1621,22 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
                     onClick={() => onViewProfile(post.authorId)}
                     className="flex items-center gap-3 text-left min-w-0"
                   >
-                    <Avatar src={post.authorAvatarUrl} name={post.authorDisplayName} size="md" />
+                    <Avatar
+                      src={isMine ? profile?.avatarUrl || post.authorAvatarUrl : post.authorAvatarUrl}
+                      name={isMine ? profile?.displayName || post.authorDisplayName : post.authorDisplayName}
+                      size="md"
+                    />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <span className="text-sm font-semibold truncate">{post.authorDisplayName}</span>
+                        <span className="text-sm font-semibold truncate">
+                          {isMine ? profile?.displayName || post.authorDisplayName : post.authorDisplayName}
+                        </span>
                         {post.authorIsGoldenStar && (
                           <GoldenStarBadge verifiedIdentity={post.authorIdentityVerified} />
                         )}
                       </div>
                       <div className="flex items-center gap-1.5 text-xs text-neutral-500">
-                        <span>@{post.authorUsername}</span>
+                        <span>@{isMine ? profile?.username || post.authorUsername : post.authorUsername}</span>
                         <span aria-hidden="true">·</span>
                         <span>{formatRelativeTime(post.createdAt)}</span>
                         {post.location && (
@@ -1660,6 +1877,9 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
             }}
             onClick={(e) => {
               if (showStoryInsights) return;
+              if (storyAudioRef.current && resolvedStoryAudioUrl && !storyMuted && storyAudioRef.current.paused) {
+                void storyAudioRef.current.play().catch(() => {});
+              }
               const rect = e.currentTarget.getBoundingClientRect();
               const relX = (e.clientX - rect.left) / rect.width;
               handleStepStory(relX < 0.35 ? -1 : 1);
@@ -1672,35 +1892,32 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
                 : 'bg-[#0E0E11]'
             }`}
           >
-            {activeStory.mediaUrl ? (
-              activeStory.storyType === 'video' || isVideoMedia(activeStory.mediaUrl) || activeStory.audioUrl || activeStory.audioTrack ? (
-                <div className="absolute inset-0 z-0">
-                  <ReelMediaPlayer
-                    mediaUrl={activeStory.mediaUrl}
-                    mediaType={activeStory.storyType === 'video' || isVideoMedia(activeStory.mediaUrl) ? 'video' : 'image'}
-                    audioUrl={activeStory.audioUrl}
-                    audioTrack={activeStory.audioTrack}
-                    durationSeconds={activeStory.durationSeconds}
-                    isActive
-                    isPaused={showStoryInsights || storyReplyFocused}
-                    isMuted={storyMuted}
-                    onChangeMuted={setStoryMuted}
-                    soundButtonClassName="absolute top-20 right-4 z-20 w-9 h-9 rounded-full bg-black/55 border border-white/25 text-white flex items-center justify-center"
+            {/* Story Media Layer: Video, Photo, or Color Background with Audio */}
+            <div className="absolute inset-0 z-0 pointer-events-none">
+              {activeStory.mediaUrl ? (
+                activeStory.storyType === 'video' || isVideoMedia(activeStory.mediaUrl) ? (
+                  <video
+                    ref={storyVideoRef}
+                    key={activeStory.id}
+                    src={activeStory.mediaUrl}
+                    playsInline
+                    loop
+                    autoPlay
+                    muted={storyMuted || Boolean(resolvedStoryAudioUrl)}
+                    className="w-full h-full object-cover select-none pointer-events-none"
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/88 via-black/15 to-black/65 pointer-events-none" />
-                </div>
-              ) : (
-                <>
+                ) : (
                   <img
+                    key={activeStory.id}
                     src={activeStory.mediaUrl}
                     alt={activeStory.authorDisplayName}
                     referrerPolicy="no-referrer"
-                    className="absolute inset-0 w-full h-full object-cover"
+                    className="w-full h-full object-cover select-none pointer-events-none"
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/88 via-black/20 to-black/65 pointer-events-none" />
-                </>
-              )
-            ) : null}
+                )
+              ) : null}
+              <div className="absolute inset-0 bg-gradient-to-t from-black/88 via-black/15 to-black/65 pointer-events-none" />
+            </div>
 
             {/* Top Segmented Progress Bars (ONLY THIS USER'S STORIES) + Header */}
             <div className="relative z-10 space-y-3" onClick={(e) => e.stopPropagation()}>
@@ -1723,16 +1940,25 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
 
               <div className="flex items-center justify-between gap-2">
                 <button
+                  type="button"
                   onClick={() => {
-                    setActiveStory(null);
+                    handleCloseStory();
                     onViewProfile(activeStory.authorId);
                   }}
                   className="flex items-center gap-2.5 min-w-0 text-left"
                 >
-                  <Avatar src={activeStory.authorAvatarUrl} name={activeStory.authorDisplayName} size="sm" />
+                  <Avatar
+                    src={activeStory.authorId === profile?.uid ? profile?.avatarUrl || activeStory.authorAvatarUrl : activeStory.authorAvatarUrl}
+                    name={activeStory.authorId === profile?.uid ? profile?.displayName || activeStory.authorDisplayName : activeStory.authorDisplayName}
+                    size="sm"
+                  />
                   <div className="text-white min-w-0">
                     <div className="flex items-center gap-1.5 text-sm font-semibold">
-                      <span className="truncate">{activeStory.authorDisplayName}</span>
+                      <span className="truncate">
+                        {activeStory.authorId === profile?.uid
+                          ? profile?.displayName || activeStory.authorDisplayName
+                          : activeStory.authorDisplayName}
+                      </span>
                       {activeStory.authorIsGoldenStar && <GoldenStarBadge />}
                       {activeStory.closeFriendsOnly && (
                         <span className="px-1.5 py-0.5 rounded bg-emerald-500 text-[9px] font-bold text-white uppercase shrink-0">
@@ -1740,13 +1966,31 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
                         </span>
                       )}
                     </div>
-                    <p className="text-[11px] text-neutral-300">
-                      {formatRelativeTime(activeStory.createdAt)} · {activeStory.durationSeconds || 15}s
-                    </p>
+                    <div className="flex items-center gap-2 text-[11px] text-neutral-300">
+                      <span>{formatRelativeTime(activeStory.createdAt)} · {activeStory.durationSeconds || 15}s</span>
+                      {(resolvedStoryAudioUrl || activeStory.audioTrack) && (
+                        <div className="flex items-center gap-1 text-[#E7C97A] font-medium truncate max-w-[130px]">
+                          <Music className={`w-3 h-3 shrink-0 ${!storyMuted && !showStoryInsights ? 'animate-spin' : ''}`} />
+                          <span className="truncate">{activeStory.audioTrack || 'Music'}</span>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </button>
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {(resolvedStoryAudioUrl || activeStory.audioTrack || activeStory.storyType === 'video' || isVideoMedia(activeStory.mediaUrl)) && (
+                    <button
+                      type="button"
+                      onClick={handleToggleStoryMute}
+                      title={storyMuted ? 'Unmute' : 'Mute'}
+                      aria-label={storyMuted ? 'Unmute' : 'Mute'}
+                      className="p-2 rounded-full bg-black/45 text-white hover:bg-black/75 transition-colors"
+                    >
+                      {storyMuted ? <VolumeX className="w-4 h-4 text-red-400" /> : <Volume2 className="w-4 h-4 text-[#E7C97A]" />}
+                    </button>
+                  )}
                   <button
+                    type="button"
                     onClick={() => handleDownloadStory(activeStory)}
                     title="Download Story"
                     aria-label="Download Story"
@@ -1755,10 +1999,8 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
                     <Download className="w-4 h-4" />
                   </button>
                   <button
-                    onClick={() => {
-                      setActiveStory(null);
-                      setShowStoryInsights(false);
-                    }}
+                    type="button"
+                    onClick={handleCloseStory}
                     className="p-2 rounded-full bg-black/45 text-white hover:bg-black/75"
                     aria-label="Close story"
                   >

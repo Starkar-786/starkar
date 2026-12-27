@@ -3,10 +3,12 @@ import { Search } from 'lucide-react';
 import { collection, getDocs, limit, orderBy, query, where } from '../lib/db';
 import { db } from '../lib/db';
 import { formatCompactNumber } from '../lib/media';
+import { useAuth } from '../contexts/AuthContext';
 import type { Post, PublicProfile } from '../lib/types';
 import { Avatar, GoldenStarBadge } from './BrandMark';
 
 export function ExploreView({ onViewProfile }: { onViewProfile: (uid: string) => void }) {
+  const { profile } = useAuth();
   const [searchText, setSearchText] = useState('');
   const [category, setCategory] = useState<'all' | 'creators' | 'posts' | 'verified'>('all');
   const [profiles, setProfiles] = useState<PublicProfile[]>([]);
@@ -24,6 +26,46 @@ export function ExploreView({ onViewProfile }: { onViewProfile: (uid: string) =>
         setPosts(postSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Post, 'id'>) })));
       })
       .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    const handleProfileUpdateEvent = (e: Event) => {
+      const custom = e as CustomEvent<{
+        uid: string;
+        username: string;
+        displayName: string;
+        avatarUrl?: string;
+      }>;
+      if (custom.detail?.uid) {
+        const u = custom.detail;
+        setProfiles((prev) =>
+          prev.map((p) =>
+            p.uid === u.uid
+              ? {
+                  ...p,
+                  username: u.username,
+                  displayName: u.displayName,
+                  ...(u.avatarUrl ? { avatarUrl: u.avatarUrl } : {}),
+                }
+              : p,
+          ),
+        );
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.authorId === u.uid
+              ? {
+                  ...p,
+                  authorUsername: u.username,
+                  authorDisplayName: u.displayName,
+                  ...(u.avatarUrl ? { authorAvatarUrl: u.avatarUrl } : {}),
+                }
+              : p,
+          ),
+        );
+      }
+    };
+    window.addEventListener('starkar:profile-updated', handleProfileUpdateEvent);
+    return () => window.removeEventListener('starkar:profile-updated', handleProfileUpdateEvent);
   }, []);
 
   const q = searchText.trim().toLowerCase();
@@ -201,7 +243,9 @@ export function ExploreView({ onViewProfile }: { onViewProfile: (uid: string) =>
                         </div>
                       )}
                       <div className="p-3.5 flex items-center justify-between text-xs">
-                        <span className="font-medium truncate">@{post.authorUsername}</span>
+                        <span className="font-medium truncate">
+                          @{post.authorId === profile?.uid ? profile?.username || post.authorUsername : post.authorUsername}
+                        </span>
                         <span className="text-neutral-500 tabular-nums shrink-0">{formatCompactNumber(post.likesCount)} likes</span>
                       </div>
                     </div>

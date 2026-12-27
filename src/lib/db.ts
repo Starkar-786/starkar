@@ -538,7 +538,7 @@ export async function getDocs<T = DocumentData>(
 // Local broadcast bus so tabs & components in the same page update instantaneously
 const localListeners = new Map<string, Set<() => void>>();
 
-function notifyCollectionChange(colPath: string): void {
+export function notifyCollectionChange(colPath: string): void {
   const set = localListeners.get(colPath);
   if (!set) return;
   set.forEach((fn) => {

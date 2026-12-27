@@ -133,6 +133,34 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
     return unsub;
   }, []);
 
+  // Instantly sync reel author username when any profile is edited
+  useEffect(() => {
+    const handleProfileUpdateEvent = (e: Event) => {
+      const custom = e as CustomEvent<{
+        uid: string;
+        username: string;
+        displayName: string;
+        avatarUrl?: string;
+      }>;
+      if (custom.detail?.uid) {
+        setReels((prev) =>
+          prev.map((r) =>
+            r.authorId === custom.detail.uid
+              ? {
+                  ...r,
+                  authorUsername: custom.detail.username,
+                  authorDisplayName: custom.detail.displayName,
+                  ...(custom.detail.avatarUrl ? { authorAvatarUrl: custom.detail.avatarUrl } : {}),
+                }
+              : r,
+          ),
+        );
+      }
+    };
+    window.addEventListener('starkar:profile-updated', handleProfileUpdateEvent);
+    return () => window.removeEventListener('starkar:profile-updated', handleProfileUpdateEvent);
+  }, []);
+
   // Hydrate existing likes/dislikes once per reel ID for the current user
   useEffect(() => {
     if (!profile || reels.length === 0) return;
@@ -875,8 +903,14 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
               <div className="absolute left-4 right-20 bottom-5 z-10 text-white space-y-2">
                 <div className="flex items-center gap-2">
                   <button onClick={() => onViewProfile(reel.authorId)} className="flex items-center gap-2 min-w-0">
-                    <Avatar src={reel.authorAvatarUrl} name={reel.authorDisplayName} size="sm" />
-                    <span className="text-sm font-semibold truncate">{reel.authorUsername}</span>
+                    <Avatar
+                      src={isOwner ? profile?.avatarUrl || reel.authorAvatarUrl : reel.authorAvatarUrl}
+                      name={isOwner ? profile?.displayName || reel.authorDisplayName : reel.authorDisplayName}
+                      size="sm"
+                    />
+                    <span className="text-sm font-semibold truncate">
+                      {isOwner ? profile?.username || reel.authorUsername : reel.authorUsername}
+                    </span>
                     {reel.authorIsGoldenStar && <GoldenStarBadge />}
                   </button>
                   {!isOwner && (
