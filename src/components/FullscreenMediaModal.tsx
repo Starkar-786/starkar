@@ -331,6 +331,8 @@ export function FullscreenMediaModal({
               mediaUrl={mediaUrl}
               coverUrl={coverUrl}
               mediaType={mediaType}
+              aspectRatio={reel?.aspectRatio}
+              fitMode={reel?.fitMode}
               audioUrl={reel?.audioUrl}
               audioTrack={reel?.audioTrack}
               audioTrackId={reel?.audioTrackId}

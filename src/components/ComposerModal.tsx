@@ -22,6 +22,7 @@ import {
   Loader2,
   MapPin,
   MessageSquareText,
+  Monitor,
   Music2,
   Pause,
   Play,
@@ -29,6 +30,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Smartphone,
   Sparkles,
   Square,
   Tag,
@@ -117,6 +119,83 @@ const PROMPT_STARTERS = [
   'Day in the life — golden hour edition.',
 ];
 
+function readVideoDimensions(file: File): Promise<{ width: number; height: number; duration: number }> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const v = document.createElement('video');
+    v.preload = 'metadata';
+    v.muted = true;
+    v.playsInline = true;
+    let settled = false;
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      URL.revokeObjectURL(url);
+      v.remove();
+    };
+    const timer = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        resolve({ width: 1080, height: 1920, duration: 15 });
+      }
+    }, 4000);
+    v.onloadedmetadata = () => {
+      if (!settled) {
+        settled = true;
+        const w = v.videoWidth || 1080;
+        const h = v.videoHeight || 1920;
+        const dur = Number.isFinite(v.duration) ? v.duration : 15;
+        cleanup();
+        resolve({ width: w, height: h, duration: dur });
+      }
+    };
+    v.onerror = () => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        resolve({ width: 1080, height: 1920, duration: 15 });
+      }
+    };
+    v.src = url;
+  });
+}
+
+function readImageDimensions(file: File): Promise<{ width: number; height: number }> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    let settled = false;
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      URL.revokeObjectURL(url);
+    };
+    const timer = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        resolve({ width: 1080, height: 1920 });
+      }
+    }, 3000);
+    img.onload = () => {
+      if (!settled) {
+        settled = true;
+        const w = img.naturalWidth || 1080;
+        const h = img.naturalHeight || 1920;
+        cleanup();
+        resolve({ width: w, height: h });
+      }
+    };
+    img.onerror = () => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        resolve({ width: 1080, height: 1920 });
+      }
+    };
+    img.src = url;
+  });
+}
+
 export function ComposerModal({
   initialMode = 'post',
   onClose,
@@ -146,6 +225,15 @@ export function ComposerModal({
   const [uploadStatusText, setUploadStatusText] = useState<string>('Uploading…');
   const [activeMediaType, setActiveMediaType] = useState<'image' | 'video'>('image');
   const [durationSeconds, setDurationSeconds] = useState<number>(initialMode === 'story' ? 15 : 30);
+
+  // Reel sizing state: Auto mode (default) vs Manual mode
+  const [reelPendingFile, setReelPendingFile] = useState<File | null>(null);
+  const [reelPendingThumbBlob, setReelPendingThumbBlob] = useState<Blob | null>(null);
+  const [detectedRatio, setDetectedRatio] = useState<'9:16' | '16:9'>('9:16');
+  const [reelSizeMode, setReelSizeMode] = useState<'auto' | 'manual'>('auto');
+  const [manualRatio, setManualRatio] = useState<'9:16' | '16:9'>('9:16');
+  const [reelFitMode, setReelFitMode] = useState<'fit' | 'cover'>('fit');
+  const effectiveReelRatio: '9:16' | '16:9' = reelSizeMode === 'auto' ? detectedRatio : manualRatio;
 
   // Gallery picker UI state
   const [uploadedLibrary, setUploadedLibrary] = useState<
@@ -375,9 +463,56 @@ export function ComposerModal({
       const looksVideo =
         firstFile.type.startsWith('video/') ||
         /\.(mp4|mov|webm|m4v|mkv|avi|3gp)$/i.test(firstFile.name);
+
+      // Reel Mode: Instant local preview + Auto-size detection before upload
+      if (mode === 'reel') {
+        const localBlobUrl = URL.createObjectURL(firstFile);
+        setReelPendingFile(firstFile);
+
+        if (looksVideo) {
+          setActiveMediaType('video');
+          const [dim, rawThumb] = await Promise.all([
+            readVideoDimensions(firstFile),
+            extractVideoThumbnail(firstFile),
+          ]);
+          const detected = dim.width > dim.height ? '16:9' : '9:16';
+          setDetectedRatio(detected);
+          setReelSizeMode('auto');
+          setManualRatio(detected);
+          setReelFitMode('fit');
+          setDurationSeconds(Math.min(60, Math.max(5, Math.round(dim.duration || 30))));
+
+          setMediaUrls([localBlobUrl]);
+          setCoverUrl(rawThumb || localBlobUrl);
+          if (rawThumb) {
+            try {
+              const tBlob = await (await fetch(rawThumb)).blob();
+              setReelPendingThumbBlob(tBlob);
+            } catch {
+              setReelPendingThumbBlob(null);
+            }
+          }
+          setStep('details');
+        } else {
+          setActiveMediaType('image');
+          const dim = await readImageDimensions(firstFile);
+          const detected = dim.width > dim.height ? '16:9' : '9:16';
+          setDetectedRatio(detected);
+          setReelSizeMode('auto');
+          setManualRatio(detected);
+          setReelFitMode('fit');
+
+          setMediaUrls([localBlobUrl]);
+          setCoverUrl(localBlobUrl);
+          setReelPendingThumbBlob(null);
+          setStep('details');
+        }
+        return;
+      }
+
       if (looksVideo) {
         setUploadProgress(0);
-        setUploadStatusText('Checking & preparing video (max 720p, 10MB)…');
+        setUploadStatusText('Uploading video to Cloudinary…');
         setActiveMediaType('video');
         const thumbPromise = extractVideoThumbnail(firstFile);
         const [downloadUrl, rawThumb] = await Promise.all([
@@ -408,7 +543,7 @@ export function ComposerModal({
       } else {
         setActiveMediaType('image');
         setUploadProgress(0);
-        setUploadStatusText('Compressing photos (max 500KB) & uploading to Supabase Storage…');
+        setUploadStatusText('Compressing photos (max 500KB) & uploading to Cloudinary…');
         const results: string[] = [];
         for (let i = 0; i < files.length; i++) {
           const url = await uploadPhotoToStorage(files[i], 'photos', (pct) => {
@@ -509,6 +644,12 @@ export function ComposerModal({
     setActiveMediaType(item.mediaType);
     setMediaUrls([item.url]);
     setCoverUrl(item.coverUrl || item.url);
+    if (mode === 'reel') {
+      setReelPendingFile(null);
+      setReelPendingThumbBlob(null);
+      setReelSizeMode('auto');
+      setReelFitMode('fit');
+    }
     if (mode === 'story') setStoryType(item.mediaType === 'video' ? 'video' : 'photo');
     setStep('details');
   };
@@ -519,6 +660,15 @@ export function ComposerModal({
     setActiveMediaType(draft.mediaType || (isVideoMedia(draft.mediaUrl) ? 'video' : 'image'));
     setMediaUrls([draft.mediaUrl]);
     setCoverUrl(draft.coverUrl || draft.mediaUrl);
+    setReelPendingFile(null);
+    setReelPendingThumbBlob(null);
+    if (draft.aspectRatio) {
+      setReelSizeMode('manual');
+      setManualRatio(draft.aspectRatio === '16:9' ? '16:9' : '9:16');
+    } else {
+      setReelSizeMode('auto');
+    }
+    setReelFitMode(draft.fitMode === 'cover' ? 'cover' : 'fit');
     setCaption(draft.caption || '');
     setDurationSeconds(draft.durationSeconds || 30);
     const validDraftAudio =
@@ -659,9 +809,40 @@ export function ComposerModal({
           updatedAt: serverTimestamp(),
         });
       } else if (mode === 'reel') {
-        const activeMedia = mediaUrls[0] || ASSETS.reelNightlife;
-        const resolvedCover =
+        let activeMedia = mediaUrls[0] || ASSETS.reelNightlife;
+        let resolvedCover =
           coverUrl && !isVideoMedia(coverUrl) ? coverUrl : isVideoMedia(activeMedia) ? ASSETS.reelNightlife : activeMedia;
+
+        // Upload to Cloudinary when user clicks Publish / Share
+        if (reelPendingFile) {
+          setUploadProgress(0);
+          if (activeMediaType === 'video') {
+            setUploadStatusText('Uploading Reel video to Cloudinary…');
+            const [uploadedVideo, uploadedThumb] = await Promise.all([
+              uploadVideoToStorage(
+                reelPendingFile,
+                (pct) => setUploadProgress(pct),
+                (msg) => setUploadStatusText(msg),
+              ),
+              reelPendingThumbBlob
+                ? uploadBlobPhotoToStorage(reelPendingThumbBlob, 'photos', 'cover.jpg').catch(() => ASSETS.reelNightlife)
+                : Promise.resolve(coverUrl && !coverUrl.startsWith('blob:') ? coverUrl : ASSETS.reelNightlife),
+            ]);
+            activeMedia = uploadedVideo;
+            resolvedCover = uploadedThumb || ASSETS.reelNightlife;
+          } else {
+            setUploadStatusText('Uploading Reel photo to Cloudinary…');
+            const uploadedPhoto = await uploadPhotoToStorage(
+              reelPendingFile,
+              'photos',
+              (pct) => setUploadProgress(pct),
+            );
+            activeMedia = uploadedPhoto;
+            resolvedCover = uploadedPhoto;
+          }
+          setUploadProgress(null);
+        }
+
         const matchedTrack =
           selectedAudioTrackObj || resolveCatalogTrack(undefined, selectedAudio, customTracks);
         const directAudioUrl = (matchedTrack?.audioUrl || '').trim();
@@ -680,6 +861,8 @@ export function ComposerModal({
           pollQuestion: pollQuestion.trim().slice(0, 140),
           externalLink: externalLink.trim().slice(0, 200),
           hashtags: extractHashtags(caption),
+          aspectRatio: effectiveReelRatio,
+          fitMode: reelFitMode,
           status: (asDraft ? 'draft' : 'published') as 'draft' | 'published',
           updatedAt: serverTimestamp(),
         };
@@ -1444,8 +1627,25 @@ export function ComposerModal({
             </div>
 
             <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5 pb-28">
-              {/* Centered Vertical Preview Card (Supports Video & Image) */}
-              <div className="relative w-44 aspect-[9/14] mx-auto rounded-2xl overflow-hidden bg-neutral-900 border border-neutral-200 dark:border-neutral-800 shadow-lg">
+              {/* Centered Preview Card: Responsive for 9:16 Vertical and 16:9 Horizontal */}
+              <div
+                className={`relative mx-auto rounded-2xl overflow-hidden bg-black border border-neutral-200 dark:border-neutral-800 shadow-xl flex items-center justify-center transition-all duration-300 ${
+                  mode === 'reel' && effectiveReelRatio === '16:9'
+                    ? 'w-full max-w-[360px] aspect-[16/9]'
+                    : 'w-48 aspect-[9/16]'
+                }`}
+              >
+                {/* Ambient glowing backdrop when Smart Fit is active */}
+                {(mode !== 'reel' || reelFitMode === 'fit') && (
+                  <div className="absolute inset-0 overflow-hidden pointer-events-none opacity-45 blur-xl scale-125 z-0">
+                    {activeMediaType === 'video' && mediaUrls[0] ? (
+                      <video src={mediaUrls[0]} muted playsInline loop className="w-full h-full object-cover" />
+                    ) : (
+                      <img src={coverUrl || mediaUrls[0] || ASSETS.reelNightlife} alt="" className="w-full h-full object-cover" />
+                    )}
+                  </div>
+                )}
+
                 {activeMediaType === 'video' && mediaUrls[0] ? (
                   <video
                     src={mediaUrls[0]}
@@ -1453,28 +1653,149 @@ export function ComposerModal({
                     playsInline
                     controls
                     loop
-                    className={`w-full h-full object-cover ${selectedFilter.css}`}
+                    className={`w-full h-full relative z-10 transition-all ${
+                      mode === 'reel' && reelFitMode === 'cover' ? 'object-cover' : 'object-contain'
+                    } ${selectedFilter.css}`}
                   />
                 ) : (
                   <img
                     src={coverUrl || mediaUrls[0] || ASSETS.reelNightlife}
                     alt="Preview"
                     referrerPolicy="no-referrer"
-                    className={`w-full h-full object-cover ${selectedFilter.css}`}
+                    className={`w-full h-full relative z-10 transition-all ${
+                      mode === 'reel' && reelFitMode === 'cover' ? 'object-cover' : 'object-contain'
+                    } ${selectedFilter.css}`}
                   />
                 )}
-                <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/30 pointer-events-none" />
-                <span className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-sm text-[11px] font-medium text-white pointer-events-none">
-                  {activeMediaType === 'video' ? 'Video Preview' : 'Preview'}
-                </span>
+                <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/30 pointer-events-none z-10" />
+
+                <div className="absolute top-2.5 left-2.5 right-2.5 z-20 flex items-center justify-between pointer-events-none">
+                  <span className="px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-sm text-[10px] font-semibold text-white">
+                    {activeMediaType === 'video' ? 'Video Preview' : 'Preview'}
+                  </span>
+                  {mode === 'reel' && (
+                    <span className="px-2.5 py-1 rounded-full bg-[#C9A24B] text-[#09090B] text-[10px] font-bold shadow-md">
+                      {effectiveReelRatio} {reelSizeMode === 'auto' ? '(Auto)' : '(Manual)'}
+                    </span>
+                  )}
+                </div>
+
                 <button
                   type="button"
                   onClick={() => coverInputRef.current?.click()}
-                  className="absolute bottom-2.5 left-2.5 px-3 py-1 rounded-full bg-black/75 backdrop-blur-sm text-[11px] font-semibold text-white hover:bg-black"
+                  className="absolute bottom-2.5 left-2.5 z-20 px-3 py-1 rounded-full bg-black/75 backdrop-blur-sm text-[11px] font-semibold text-white hover:bg-black"
                 >
                   Edit cover
                 </button>
               </div>
+
+              {/* Reel Size & Framing Controls (Auto Mode + Manual Mode) */}
+              {mode === 'reel' && (
+                <div className="p-3.5 rounded-2xl bg-neutral-100 dark:bg-[#141419] border border-neutral-200 dark:border-neutral-800/80 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5">
+                      <Sparkles className="w-4 h-4 text-[#C9A24B]" />
+                      <span className="text-xs font-bold uppercase tracking-wider text-neutral-800 dark:text-neutral-200">
+                        Reel Aspect Ratio
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-semibold text-[#C9A24B]">
+                      {effectiveReelRatio === '9:16' ? 'Vertical 9:16' : 'Horizontal 16:9'}
+                      {reelSizeMode === 'auto' && ' • Auto Detected'}
+                    </span>
+                  </div>
+
+                  {/* 3 Buttons: Auto Mode (Default) | Vertical (9:16) | Horizontal (16:9) */}
+                  <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-neutral-200 dark:bg-[#0B0B0E]">
+                    {/* Auto Mode (Default) */}
+                    <button
+                      type="button"
+                      onClick={() => setReelSizeMode('auto')}
+                      className={`py-2 px-1.5 rounded-lg text-xs font-semibold flex flex-col items-center justify-center gap-0.5 transition-all ${
+                        reelSizeMode === 'auto'
+                          ? 'bg-white dark:bg-[#1F1F27] text-[#C9A24B] shadow-sm font-bold border border-[#C9A24B]/30'
+                          : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <Sparkles className="w-3.5 h-3.5" /> Auto Size
+                      </span>
+                      <span className="text-[10px] opacity-75 font-normal">
+                        {detectedRatio === '9:16' ? 'Vertical (9:16)' : 'Horizontal (16:9)'}
+                      </span>
+                    </button>
+
+                    {/* Vertical Reel (1080x1920 - 9:16) */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReelSizeMode('manual');
+                        setManualRatio('9:16');
+                      }}
+                      className={`py-2 px-1.5 rounded-lg text-xs font-semibold flex flex-col items-center justify-center gap-0.5 transition-all ${
+                        reelSizeMode === 'manual' && manualRatio === '9:16'
+                          ? 'bg-white dark:bg-[#1F1F27] text-[#C9A24B] shadow-sm font-bold border border-[#C9A24B]/30'
+                          : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <Smartphone className="w-3.5 h-3.5" /> Vertical
+                      </span>
+                      <span className="text-[10px] opacity-75 font-normal">1080×1920 (9:16)</span>
+                    </button>
+
+                    {/* Horizontal Reel (1920x1080 - 16:9) */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReelSizeMode('manual');
+                        setManualRatio('16:9');
+                      }}
+                      className={`py-2 px-1.5 rounded-lg text-xs font-semibold flex flex-col items-center justify-center gap-0.5 transition-all ${
+                        reelSizeMode === 'manual' && manualRatio === '16:9'
+                          ? 'bg-white dark:bg-[#1F1F27] text-[#C9A24B] shadow-sm font-bold border border-[#C9A24B]/30'
+                          : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <Monitor className="w-3.5 h-3.5" /> Horizontal
+                      </span>
+                      <span className="text-[10px] opacity-75 font-normal">1920×1080 (16:9)</span>
+                    </button>
+                  </div>
+
+                  {/* Video Framing Toggle: Smart Fit (No Cut) vs Fill Frame */}
+                  <div className="flex items-center justify-between pt-1 text-xs">
+                    <span className="text-neutral-500 text-[11px]">Framing / Crop:</span>
+                    <div className="inline-flex rounded-lg bg-neutral-200 dark:bg-[#0B0B0E] p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setReelFitMode('fit')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-all ${
+                          reelFitMode === 'fit'
+                            ? 'bg-white dark:bg-[#1F1F27] text-neutral-900 dark:text-white font-semibold shadow-xs'
+                            : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
+                        }`}
+                        title="Smart Fit - Puri video dikhegi, video katni nahi chahiye"
+                      >
+                        Smart Fit (No Cut)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setReelFitMode('cover')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-all ${
+                          reelFitMode === 'cover'
+                            ? 'bg-white dark:bg-[#1F1F27] text-neutral-900 dark:text-white font-semibold shadow-xs'
+                            : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
+                        }`}
+                        title="Fill Frame - Edge-to-edge fill"
+                      >
+                        Fill Frame
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Caption Box */}
               <div className="space-y-2.5">
@@ -1857,10 +2178,14 @@ export function ComposerModal({
                 {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
                 <span>
                   {submitting
-                    ? 'Sharing…'
+                    ? mode === 'reel'
+                      ? 'Uploading & Sharing…'
+                      : 'Sharing…'
                     : scheduledFor && mode === 'post'
                       ? 'Schedule'
-                      : 'Share'}
+                      : mode === 'reel'
+                        ? 'Upload & Share Reel'
+                        : 'Share'}
                 </span>
               </button>
             </div>

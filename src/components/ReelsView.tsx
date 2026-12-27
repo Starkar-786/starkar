@@ -820,6 +820,8 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
                 mediaUrl={reel.mediaUrl}
                 coverUrl={reel.coverUrl}
                 mediaType={reel.mediaType}
+                aspectRatio={reel.aspectRatio}
+                fitMode={reel.fitMode}
                 audioUrl={reel.audioUrl}
                 audioTrack={reel.audioTrack}
                 audioTrackId={reel.audioTrackId}

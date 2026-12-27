@@ -208,6 +208,8 @@ export interface Reel {
   audioUrl?: string;
   audioTrackId?: string;
   durationSeconds?: number;
+  aspectRatio?: '9:16' | '16:9' | string;
+  fitMode?: 'fit' | 'cover' | string;
   location?: string;
   taggedPeople?: string;
   pollQuestion?: string;

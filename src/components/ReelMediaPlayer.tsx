@@ -65,6 +65,8 @@ export interface ReelMediaPlayerProps {
   mediaUrl: string;
   coverUrl?: string;
   mediaType?: 'image' | 'video';
+  aspectRatio?: '9:16' | '16:9' | string;
+  fitMode?: 'fit' | 'cover' | string;
   audioUrl?: string;
   audioTrack?: string;
   audioTrackId?: string;
@@ -87,6 +89,8 @@ export function ReelMediaPlayer({
   mediaUrl,
   coverUrl,
   mediaType,
+  aspectRatio,
+  fitMode,
   audioUrl,
   audioTrack,
   audioTrackId,
@@ -112,6 +116,7 @@ export function ReelMediaPlayer({
   const [audioErrorMsg, setAudioErrorMsg] = useState('');
   const [needsTapToUnmute, setNeedsTapToUnmute] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
+  const [detectedAspect, setDetectedAspect] = useState<'9:16' | '16:9' | null>(null);
   const lastTapRef = useRef<number>(0);
   const singleTapTimerRef = useRef<number | null>(null);
   const onProgressRef = useRef(onProgress);
@@ -463,33 +468,71 @@ export function ReelMediaPlayer({
 
   const displayMuted = isMuted || needsTapToUnmute;
 
+  const effectiveAspect = aspectRatio || detectedAspect;
+  const isLandscape = effectiveAspect === '16:9';
+  const useContain = fitMode === 'fit' || (isLandscape && fitMode !== 'cover');
+  const showAmbientBackdrop = isLandscape || useContain;
+
   return (
-    <div className={`relative w-full h-full bg-black overflow-hidden ${className}`}>
-      {isVideo ? (
-        <video
-          ref={videoRef}
-          src={mediaUrl}
-          poster={coverUrl && !isVideoMedia(coverUrl) ? coverUrl : undefined}
-          playsInline
-          loop
-          preload={isActive || shouldPreloadMedia ? 'auto' : 'none'}
-          onWaiting={() => {
-            if (isActive) setIsBuffering(true);
-          }}
-          onPlaying={() => setIsBuffering(false)}
-          onCanPlay={() => setIsBuffering(false)}
-          onClick={handleSurfaceClick}
-          className="w-full h-full object-cover cursor-pointer select-none"
-        />
-      ) : (
-        <img
-          src={mediaUrl}
-          alt="Reel media"
-          referrerPolicy="no-referrer"
-          onClick={handleSurfaceClick}
-          className="w-full h-full object-cover cursor-pointer select-none"
-        />
+    <div className={`relative w-full h-full bg-black overflow-hidden flex items-center justify-center ${className}`}>
+      {/* Ambient glowing backdrop for horizontal or smart-fit reels */}
+      {showAmbientBackdrop && (
+        <div className="absolute inset-0 overflow-hidden pointer-events-none opacity-40 blur-2xl scale-125 z-0">
+          {isVideo ? (
+            <video src={mediaUrl} muted playsInline loop className="w-full h-full object-cover" />
+          ) : (
+            <img src={mediaUrl} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+          )}
+        </div>
       )}
+
+      <div
+        className={`relative z-10 flex items-center justify-center ${
+          isLandscape ? 'w-full aspect-video max-h-full' : 'w-full h-full'
+        }`}
+      >
+        {isVideo ? (
+          <video
+            ref={videoRef}
+            src={mediaUrl}
+            poster={coverUrl && !isVideoMedia(coverUrl) ? coverUrl : undefined}
+            playsInline
+            loop
+            preload={isActive || shouldPreloadMedia ? 'auto' : 'none'}
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              if (v.videoWidth && v.videoHeight) {
+                setDetectedAspect(v.videoWidth > v.videoHeight ? '16:9' : '9:16');
+              }
+            }}
+            onWaiting={() => {
+              if (isActive) setIsBuffering(true);
+            }}
+            onPlaying={() => setIsBuffering(false)}
+            onCanPlay={() => setIsBuffering(false)}
+            onClick={handleSurfaceClick}
+            className={`w-full h-full cursor-pointer select-none transition-all ${
+              useContain ? 'object-contain' : 'object-cover'
+            }`}
+          />
+        ) : (
+          <img
+            src={mediaUrl}
+            alt="Reel media"
+            referrerPolicy="no-referrer"
+            onLoad={(e) => {
+              const img = e.currentTarget;
+              if (img.naturalWidth && img.naturalHeight) {
+                setDetectedAspect(img.naturalWidth > img.naturalHeight ? '16:9' : '9:16');
+              }
+            }}
+            onClick={handleSurfaceClick}
+            className={`w-full h-full cursor-pointer select-none transition-all ${
+              useContain ? 'object-contain' : 'object-cover'
+            }`}
+          />
+        )}
+      </div>
 
       {isActive && isBuffering && !isPaused && !audioErrorMsg && !missingAudioFile && (
         <div className="absolute top-14 left-3 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-sm border border-white/15 text-[11px] text-white/90 pointer-events-none">
