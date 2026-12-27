@@ -1,14 +1,6 @@
 import { useEffect, useState } from 'react';
-import {
-  collection,
-  db,
-  doc,
-  ensureSupabase,
-  onSnapshot,
-  serverTimestamp,
-  setDoc,
-} from './db';
-import type { PresenceDoc, PublicProfile } from './types';
+import { ensureSupabase } from './db';
+import type { PublicProfile } from './types';
 
 /** Heartbeat refresh interval: 30 seconds */
 export const HEARTBEAT_INTERVAL_MS = 30 * 1000;
@@ -46,37 +38,6 @@ function toEpochMs(value: unknown): number {
   return 0;
 }
 
-// Track whether public.profiles has the optional is_online / last_seen columns yet
-let profilesColumnsSupported: boolean | null = null;
-
-async function syncProfileOnlineColumns(
-  uid: string,
-  isOnline: boolean,
-  lastSeenIso: string,
-): Promise<void> {
-  if (profilesColumnsSupported === false) return;
-  try {
-    const sb = await ensureSupabase();
-    const { error } = await sb
-      .from('profiles')
-      .update({
-        is_online: isOnline,
-        last_seen: lastSeenIso,
-      })
-      .eq('id', uid);
-    if (error) {
-      // Column doesn't exist yet (migration not run) — silently stop trying this session
-      if (error.code === '42703' || error.code === 'PGRST204' || /is_online|last_seen/i.test(error.message)) {
-        profilesColumnsSupported = false;
-      }
-    } else {
-      profilesColumnsSupported = true;
-    }
-  } catch {
-    // Non-blocking best-effort column mirror
-  }
-}
-
 export interface PresenceWritePayload {
   uid: string;
   displayName?: string;
@@ -86,8 +47,8 @@ export interface PresenceWritePayload {
 }
 
 /**
- * Persists real online status + last_seen timestamp to Supabase Realtime (presence doc)
- * and mirrors `is_online` + `last_seen` to public.profiles when columns exist.
+ * Updates `is_online` and `last_seen` directly in Supabase `public.profiles` table
+ * (authoritative source) and updates local shared cache immediately.
  */
 export async function writePresenceStatus(
   user: PresenceWritePayload,
@@ -95,30 +56,41 @@ export async function writePresenceStatus(
 ): Promise<void> {
   if (!user.uid) return;
   const nowIso = new Date().toISOString();
-  const presenceRef = doc(db, 'presence', user.uid);
+  const nowMs = Date.parse(nowIso);
 
-  await Promise.allSettled([
-    setDoc(
-      presenceRef,
-      {
-        uid: user.uid,
-        displayName: (user.displayName || 'Creator').slice(0, 60),
-        username: (user.username || 'user').slice(0, 30),
-        avatarUrl: user.avatarUrl || '',
-        showActivityStatus: user.showActivityStatus !== false,
-        isOnline,
+  // Optimistic local update so UI reflects status immediately
+  const prev = sharedMap[user.uid];
+  sharedMap = {
+    ...sharedMap,
+    [user.uid]: {
+      uid: user.uid,
+      is_online: isOnline,
+      last_seen: nowMs,
+      showActivityStatus: user.showActivityStatus !== false,
+      displayName: user.displayName || prev?.displayName,
+      username: user.username || prev?.username,
+      avatarUrl: user.avatarUrl || prev?.avatarUrl,
+    },
+  };
+  emitSharedMap();
+
+  try {
+    const sb = await ensureSupabase();
+    await sb
+      .from('profiles')
+      .update({
         is_online: isOnline,
         last_seen: nowIso,
-        lastActiveAt: serverTimestamp(),
-      },
-      { merge: true },
-    ),
-    syncProfileOnlineColumns(user.uid, isOnline, nowIso),
-  ]);
+      })
+      .eq('id', user.uid);
+  } catch {
+    // Non-blocking best-effort update to public.profiles
+  }
 }
 
 /**
- * Global presence heartbeat hook (30s interval + 2m idle timeout + tab hide/close).
+ * Global presence heartbeat hook backed by Supabase `public.profiles`
+ * (30s interval + 2m idle timeout + instant offline on tab hide/close).
  */
 export function usePresenceHeartbeat(
   profile:
@@ -166,18 +138,17 @@ export function usePresenceHeartbeat(
       lastActivityAt = Date.now();
       sendStatus(true, true);
 
-      // Refresh online status & last_seen every 30 seconds while active
+      // Refresh public.profiles.is_online + last_seen every 30 seconds while active
       heartbeatTimer = window.setInterval(() => {
         if (document.visibilityState !== 'visible') return;
-        const idleMs = Date.now() - lastActivityAt;
-        if (idleMs >= ONLINE_TIMEOUT_MS) {
+        if (Date.now() - lastActivityAt >= ONLINE_TIMEOUT_MS) {
           sendStatus(false);
         } else {
           sendStatus(true, true);
         }
       }, HEARTBEAT_INTERVAL_MS);
 
-      // Detect 2-minute inactivity promptly
+      // Check 2-minute inactivity threshold promptly
       idleCheckTimer = window.setInterval(() => {
         if (document.visibilityState !== 'visible') return;
         if (currentlyOnline && Date.now() - lastActivityAt >= ONLINE_TIMEOUT_MS) {
@@ -243,13 +214,14 @@ export function usePresenceHeartbeat(
   ]);
 }
 
-// ─── Shared Realtime Presence Store (single channel for the whole app) ─────
+// ─── Shared Realtime Store Reading Directly from public.profiles ───────────
 type StoreListener = (map: Record<string, PresenceEntry>) => void;
 
 let sharedMap: Record<string, PresenceEntry> = {};
 const storeListeners = new Set<StoreListener>();
-let storeUnsub: (() => void) | null = null;
-let profileMirrorUnsub: (() => void) | null = null;
+let storeStarted = false;
+let profilesChannelUnsub: (() => void) | null = null;
+let fallbackPollTimer: number | null = null;
 
 function emitSharedMap() {
   const snapshot = sharedMap;
@@ -262,100 +234,127 @@ function emitSharedMap() {
   });
 }
 
-function parsePresenceDoc(raw: Partial<PresenceDoc> & Record<string, unknown>, fallbackId: string): PresenceEntry | null {
-  const uid = typeof raw.uid === 'string' && raw.uid ? raw.uid : fallbackId;
+function mergeProfileRow(row: Record<string, unknown>, prev?: PresenceEntry): PresenceEntry | null {
+  const uid =
+    typeof row.uid === 'string' && row.uid
+      ? row.uid
+      : typeof row.id === 'string' && row.id
+        ? row.id
+        : '';
   if (!uid) return null;
-  const isOnlineBool =
-    typeof raw.is_online === 'boolean'
-      ? raw.is_online
-      : typeof raw.isOnline === 'boolean'
-        ? raw.isOnline
-        : false;
-  const lastSeenMs = Math.max(toEpochMs(raw.last_seen), toEpochMs(raw.lastActiveAt));
+
+  const isOnline = row.is_online === true;
+  const lastSeenMs = toEpochMs(row.last_seen);
+  if (prev && prev.last_seen > lastSeenMs && lastSeenMs > 0) {
+    return prev;
+  }
+
   return {
     uid,
-    is_online: isOnlineBool,
+    is_online: isOnline,
     last_seen: lastSeenMs,
-    showActivityStatus: raw.showActivityStatus !== false,
-    displayName: typeof raw.displayName === 'string' ? raw.displayName : undefined,
-    username: typeof raw.username === 'string' ? raw.username : undefined,
-    avatarUrl: typeof raw.avatarUrl === 'string' ? raw.avatarUrl : undefined,
+    showActivityStatus: prev?.showActivityStatus ?? true,
+    displayName: typeof row.displayName === 'string' ? row.displayName : prev?.displayName,
+    username: typeof row.username === 'string' ? row.username : prev?.username,
+    avatarUrl: typeof row.avatarUrl === 'string' ? row.avatarUrl : prev?.avatarUrl,
   };
 }
 
+export async function fetchProfilesPresenceOnce(): Promise<Record<string, PresenceEntry>> {
+  const sb = await ensureSupabase();
+  const { data, error } = await sb
+    .from('profiles')
+    .select('id, uid, username, "displayName", "avatarUrl", is_online, last_seen');
+  if (error || !Array.isArray(data)) return sharedMap;
+
+  const next: Record<string, PresenceEntry> = { ...sharedMap };
+  for (const row of data as Array<Record<string, unknown>>) {
+    const uid =
+      typeof row.uid === 'string' && row.uid
+        ? row.uid
+        : typeof row.id === 'string' && row.id
+          ? row.id
+          : '';
+    if (!uid) continue;
+    const merged = mergeProfileRow(row, next[uid]);
+    if (merged) next[uid] = merged;
+  }
+  sharedMap = next;
+  emitSharedMap();
+  return next;
+}
+
 function ensureStoreStarted() {
-  if (storeUnsub) return;
+  if (storeStarted) return;
+  storeStarted = true;
 
-  storeUnsub = onSnapshot(
-    collection(db, 'presence'),
-    (snap) => {
-      const next: Record<string, PresenceEntry> = { ...sharedMap };
-      snap.docs.forEach((d) => {
-        const parsed = parsePresenceDoc(d.data() as Record<string, unknown>, d.id);
-        if (parsed) next[parsed.uid] = parsed;
-      });
-      sharedMap = next;
-      emitSharedMap();
-    },
-    () => {
-      // Keep last known map on transient error
-    },
-  );
+  // 1. Initial load straight from public.profiles
+  void fetchProfilesPresenceOnce().catch(() => {});
 
-  // Also subscribe to public.profiles realtime updates in case SQL updates is_online/last_seen directly
+  // 2. Realtime subscription on public.profiles table
   void ensureSupabase()
     .then((sb) => {
-      if (storeListeners.size === 0 || profileMirrorUnsub) return;
+      if (!storeStarted || profilesChannelUnsub) return;
       const channel = sb
-        .channel('starkar:profiles-presence')
+        .channel('starkar:profiles-online-status')
         .on(
           'postgres_changes',
-          { event: 'UPDATE', schema: 'public', table: 'profiles' },
+          { event: '*', schema: 'public', table: 'profiles' },
           (payload) => {
+            if (payload.eventType === 'DELETE') {
+              const oldRow = payload.old as Record<string, unknown> | undefined;
+              const delId = typeof oldRow?.id === 'string' ? oldRow.id : '';
+              if (delId && delId in sharedMap) {
+                const next = { ...sharedMap };
+                delete next[delId];
+                sharedMap = next;
+                emitSharedMap();
+              }
+              return;
+            }
             const row = payload.new as Record<string, unknown> | undefined;
             if (!row) return;
-            const uid = typeof row.id === 'string' ? row.id : typeof row.uid === 'string' ? row.uid : '';
+            const uid =
+              typeof row.uid === 'string' && row.uid
+                ? row.uid
+                : typeof row.id === 'string' && row.id
+                  ? row.id
+                  : '';
             if (!uid) return;
-            if (typeof row.is_online !== 'boolean' && !row.last_seen) return;
-
-            const prev = sharedMap[uid];
-            const incomingMs = toEpochMs(row.last_seen);
-            if (prev && prev.last_seen > incomingMs) return;
-
-            sharedMap = {
-              ...sharedMap,
-              [uid]: {
-                uid,
-                is_online: typeof row.is_online === 'boolean' ? row.is_online : Boolean(prev?.is_online),
-                last_seen: incomingMs || prev?.last_seen || 0,
-                showActivityStatus: prev?.showActivityStatus ?? true,
-                displayName: prev?.displayName,
-                username: prev?.username,
-                avatarUrl: prev?.avatarUrl,
-              },
-            };
-            emitSharedMap();
+            const merged = mergeProfileRow(row, sharedMap[uid]);
+            if (merged) {
+              sharedMap = { ...sharedMap, [uid]: merged };
+              emitSharedMap();
+            }
           },
         )
         .subscribe();
 
-      profileMirrorUnsub = () => {
+      profilesChannelUnsub = () => {
         void sb.removeChannel(channel);
       };
     })
     .catch(() => {});
+
+  // 3. Gentle 30s backup sync in case Realtime socket drops briefly on mobile networks
+  fallbackPollTimer = window.setInterval(() => {
+    void fetchProfilesPresenceOnce().catch(() => {});
+  }, HEARTBEAT_INTERVAL_MS);
 }
 
 function stopStoreIfUnused() {
   if (storeListeners.size > 0) return;
-  storeUnsub?.();
-  storeUnsub = null;
-  profileMirrorUnsub?.();
-  profileMirrorUnsub = null;
+  storeStarted = false;
+  profilesChannelUnsub?.();
+  profilesChannelUnsub = null;
+  if (fallbackPollTimer !== null) {
+    window.clearInterval(fallbackPollTimer);
+    fallbackPollTimer = null;
+  }
 }
 
 /**
- * Checks strictly whether a user is genuinely online right now.
+ * Strict online check backed by `public.profiles`:
  * Returns true ONLY when `is_online === true` AND `last_seen` is within 2 minutes.
  */
 export function isPresenceEntryOnline(
@@ -372,7 +371,7 @@ export function isPresenceEntryOnline(
 }
 
 /**
- * React hook giving live Realtime online status for every user across the app.
+ * React hook giving live Realtime online status from Supabase `public.profiles`.
  */
 export function usePresenceMap() {
   const [map, setMap] = useState<Record<string, PresenceEntry>>(sharedMap);
@@ -384,7 +383,7 @@ export function usePresenceMap() {
     ensureStoreStarted();
     setMap(sharedMap);
 
-    // Periodically re-check 2-minute freshness so crashed/offline users lose their dot without refresh
+    // Periodically re-check 2-minute freshness so offline/crashed tabs lose their dot automatically
     const clockTimer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 15_000);

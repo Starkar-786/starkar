@@ -18,6 +18,7 @@ import {
   updateDoc,
   where,
 } from '../lib/db';
+import { ONLINE_TIMEOUT_MS, fetchProfilesPresenceOnce } from '../lib/presence';
 import {
   Crown,
   LogOut,
@@ -661,19 +662,26 @@ export function WorldRequestView({
         if (fid && !room.memberIds?.includes(fid)) followerIds.add(fid);
       });
 
-      const presenceSnap = await getDocs(
-        query(collection(db, 'presence'), limit(100))
-      );
-      const cutoff = Date.now() - 2 * 60 * 1000;
+      const profilesPresence = await fetchProfilesPresenceOnce();
+      const cutoff = Date.now() - ONLINE_TIMEOUT_MS;
       const list: PresenceDoc[] = [];
-      presenceSnap.forEach((d) => {
-        const p = d.data() as PresenceDoc;
-        const onlineFlag = typeof p.is_online === 'boolean' ? p.is_online : p.isOnline === true;
-        const seenFromIso = typeof p.last_seen === 'string' ? Date.parse(p.last_seen) : 0;
-        const seenFromTs = p.lastActiveAt?.toMillis?.() ?? 0;
-        const lastMs = Math.max(Number.isFinite(seenFromIso) ? seenFromIso : 0, seenFromTs);
-        if (onlineFlag && followerIds.has(p.uid) && lastMs >= cutoff && p.showActivityStatus !== false) {
-          list.push(p);
+      Object.values(profilesPresence).forEach((p) => {
+        if (
+          p.is_online === true &&
+          followerIds.has(p.uid) &&
+          p.last_seen >= cutoff &&
+          p.showActivityStatus !== false
+        ) {
+          list.push({
+            uid: p.uid,
+            displayName: p.displayName || 'Creator',
+            username: p.username || 'user',
+            avatarUrl: p.avatarUrl || '',
+            isOnline: true,
+            is_online: true,
+            last_seen: new Date(p.last_seen).toISOString(),
+            showActivityStatus: p.showActivityStatus,
+          });
         }
       });
       setOnlineFollowers(list);
