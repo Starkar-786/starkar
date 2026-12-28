@@ -380,8 +380,13 @@ export function WorldRequestView({
     if (!stream) return;
     const audioTracks = stream.getAudioTracks();
     const senders = pc.getSenders();
+    const transceivers = typeof pc.getTransceivers === 'function' ? pc.getTransceivers() : [];
     audioTracks.forEach((track) => {
-      const existingAudioSender = senders.find((s) => s.track?.kind === 'audio' || (!s.track && senders.length > 0));
+      const existingAudioSender = senders.find(
+        (s) =>
+          s.track?.kind === 'audio' ||
+          transceivers.some((t) => t.sender === s && t.receiver.track?.kind === 'audio'),
+      );
       if (existingAudioSender) {
         void existingAudioSender.replaceTrack(track).catch(() => {
           try {
@@ -686,17 +691,17 @@ export function WorldRequestView({
           isMuted: speakerMuted,
         }).catch(() => {});
 
-        // Attach tracks to any existing peers & immediately negotiate with all members
+        // Attach tracks to any existing peers & negotiate with ALL Duo/Trio/Squad members in parallel
         peersRef.current.forEach((pc) => attachLocalTracksToPeer(pc));
 
         const others = membersRef.current.filter((m) => m.uid !== profile.uid);
-        for (const m of others) {
-          if (profile.uid > m.uid) {
-            await sendOfferToPeer(m.uid);
-          } else {
-            await emitVoiceSignal({ toUid: m.uid, kind: 'ready' });
-          }
-        }
+        await Promise.allSettled(
+          others.map((m) =>
+            profile.uid > m.uid
+              ? sendOfferToPeer(m.uid)
+              : emitVoiceSignal({ toUid: m.uid, kind: 'ready' }),
+          ),
+        );
         return true;
       } catch (err) {
         const e = err as { name?: string; message?: string };
@@ -1124,9 +1129,7 @@ export function WorldRequestView({
       await requestAndConnectMic(true);
     }
     const others = membersRef.current.filter((m) => m.uid !== profile.uid);
-    for (const m of others) {
-      await sendOfferToPeer(m.uid, true);
-    }
+    await Promise.allSettled(others.map((m) => sendOfferToPeer(m.uid, true)));
     window.setTimeout(() => setReconnecting(false), 3000);
   };
 
@@ -1804,7 +1807,7 @@ export function WorldRequestView({
                   </p>
                   <p className="text-xs text-neutral-500">
                     {activeAudioConnections} active audio connection(s)
-                    {reconnecting && members.length >= 2 && connectedPeerIds.length === 0
+                    {reconnecting && members.length >= 2 && connectedPeerIds.length < members.length - 1
                       ? ' · Reconnecting…'
                       : ''}
                   </p>
