@@ -24,6 +24,7 @@ import {
   LogOut,
   Mic,
   MicOff,
+  RefreshCw,
   Send,
   Smile,
   UserCheck,
@@ -34,7 +35,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { db } from '../lib/db';
+import { db, ensureSupabase } from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
 import type {
   PresenceDoc,
@@ -61,17 +62,59 @@ const MODE_OPTIONS: Array<{ mode: WorldMode; title: string; subtitle: string; ma
 const QUICK_EMOJIS = ['😂', '🔥', '❤️', '👏', '😎', '🤝', '🎉', '👍', '😮', '💯', '🙌', '✨'];
 
 const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+  ],
+  iceCandidatePoolSize: 6,
 };
 
-function RemoteAudio({ stream }: { stream: MediaStream }) {
+const AUDIO_CONSTRAINTS: MediaStreamConstraints = {
+  audio: {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+  },
+  video: false,
+};
+
+interface BroadcastVoicePayload {
+  fromUid: string;
+  toUid?: string;
+  kind: 'offer' | 'answer' | 'ice' | 'ready' | 'speaking';
+  payload?: string;
+  speaking?: boolean;
+  signalId?: string;
+}
+
+function RemoteAudio({
+  stream,
+  muted,
+  onAutoplayBlocked,
+}: {
+  stream: MediaStream;
+  muted: boolean;
+  onAutoplayBlocked?: (blocked: boolean) => void;
+}) {
   const ref = useRef<HTMLAudioElement | null>(null);
+
   useEffect(() => {
-    if (ref.current) {
-      ref.current.srcObject = stream;
+    const el = ref.current;
+    if (!el) return;
+    el.srcObject = stream;
+    el.muted = muted;
+    el.volume = 1;
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise
+        .then(() => onAutoplayBlocked?.(false))
+        .catch(() => onAutoplayBlocked?.(true));
     }
-  }, [stream]);
-  return <audio ref={ref} autoPlay playsInline className="hidden" />;
+  }, [stream, muted, onAutoplayBlocked]);
+
+  return <audio ref={ref} autoPlay playsInline muted={muted} className="hidden" />;
 }
 
 export function WorldRequestView({
@@ -102,46 +145,176 @@ export function WorldRequestView({
   const [onlineFollowers, setOnlineFollowers] = useState<PresenceDoc[]>([]);
   const [invitedUids, setInvitedUids] = useState<Set<string>>(() => new Set());
 
-  // WebRTC voice state
+  // WebRTC voice state (Mic ON/OFF and Speaker Mute/Unmute are strictly separate)
   const [micOn, setMicOn] = useState(false);
-  const [isMuted, setIsMuted] = useState(false);
+  const [micConnected, setMicConnected] = useState(false);
+  const [speakerMuted, setSpeakerMuted] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [micPermission, setMicPermission] = useState<'granted' | 'prompt' | 'denied' | 'unknown'>('unknown');
   const [voiceError, setVoiceError] = useState('');
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const [connectedPeerIds, setConnectedPeerIds] = useState<string[]>([]);
+  const [speakingMap, setSpeakingMap] = useState<Record<string, boolean>>({});
+  const [reconnecting, setReconnecting] = useState(false);
 
   const localStreamRef = useRef<MediaStream | null>(null);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const makingOfferRef = useRef<Set<string>>(new Set());
   const processedSignalsRef = useRef<Set<string>>(new Set());
+  const voiceChannelRef = useRef<{
+    send: (msg: { type: 'broadcast'; event: string; payload: BroadcastVoicePayload }) => Promise<unknown>;
+  } | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const analysersRef = useRef<Map<string, { analyser: AnalyserNode; data: Uint8Array<ArrayBuffer>; source: MediaStreamAudioSourceNode }>>(new Map());
+  const lastSpeakingSentRef = useRef<boolean>(false);
+  const micOnRef = useRef<boolean>(false);
+  const membersRef = useRef<WorldRoomMember[]>([]);
+  const remoteStreamsRef = useRef<Record<string, MediaStream>>({});
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    micOnRef.current = micOn;
+  }, [micOn]);
+
+  useEffect(() => {
+    membersRef.current = members;
+  }, [members]);
+
+  useEffect(() => {
+    remoteStreamsRef.current = remoteStreams;
+  }, [remoteStreams]);
 
   const isLeader = Boolean(room && profile?.uid && room.leaderId === profile.uid);
 
-  // Clean up all WebRTC peer connections and mic stream
-  const stopVoice = useCallback(async (updateDocFlag = true) => {
-    peersRef.current.forEach((pc) => {
-      try {
-        pc.close();
-      } catch {
-        // Ignore close errors
+  const syncConnectedPeers = useCallback(() => {
+    const active: string[] = [];
+    peersRef.current.forEach((pc, uid) => {
+      const state = pc.connectionState;
+      const iceState = pc.iceConnectionState;
+      if (
+        state === 'connected' ||
+        iceState === 'connected' ||
+        iceState === 'completed' ||
+        Boolean(remoteStreamsRef.current[uid])
+      ) {
+        active.push(uid);
       }
     });
-    peersRef.current.clear();
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach((t) => t.stop());
-      localStreamRef.current = null;
-    }
-    processedSignalsRef.current.clear();
-    setRemoteStreams({});
-    setMicOn(false);
-    setIsMuted(false);
+    Object.keys(remoteStreamsRef.current).forEach((uid) => {
+      if (!active.includes(uid)) active.push(uid);
+    });
+    setConnectedPeerIds(active);
+  }, []);
 
-    if (updateDocFlag && activeRoomId && profile?.uid) {
-      await updateDoc(doc(db, 'world_rooms', activeRoomId, 'members', profile.uid), {
-        micOn: false,
-        isMuted: false,
-      }).catch(() => {});
+  // Tear down an analyser cleanly
+  const removeAnalyser = useCallback((key: string) => {
+    const item = analysersRef.current.get(key);
+    if (item) {
+      try {
+        item.source.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+      analysersRef.current.delete(key);
     }
-  }, [activeRoomId, profile?.uid]);
+  }, []);
+
+  // Attach Web Audio API analyser for real-time speaking indicator
+  const attachAnalyser = useCallback(
+    (key: string, stream: MediaStream) => {
+      if (typeof window === 'undefined') return;
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      try {
+        if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
+          audioContextRef.current = new AudioCtx();
+        }
+        const ctx = audioContextRef.current;
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => {});
+        }
+        removeAnalyser(key);
+        const source = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.6;
+        source.connect(analyser);
+        const data = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+        analysersRef.current.set(key, { analyser, data, source });
+      } catch {
+        // Non-fatal if AudioContext blocked
+      }
+    },
+    [removeAnalyser],
+  );
+
+  // Clean up a single peer connection
+  const closePeer = useCallback(
+    (peerUid: string) => {
+      const pc = peersRef.current.get(peerUid);
+      if (pc) {
+        try {
+          pc.ontrack = null;
+          pc.onicecandidate = null;
+          pc.onconnectionstatechange = null;
+          pc.oniceconnectionstatechange = null;
+          pc.close();
+        } catch {
+          // Ignore close error
+        }
+        peersRef.current.delete(peerUid);
+      }
+      pendingIceRef.current.delete(peerUid);
+      makingOfferRef.current.delete(peerUid);
+      removeAnalyser(`remote:${peerUid}`);
+      setRemoteStreams((prev) => {
+        if (!(peerUid in prev)) return prev;
+        const next = { ...prev };
+        delete next[peerUid];
+        return next;
+      });
+      setSpeakingMap((prev) => {
+        if (!prev[peerUid]) return prev;
+        return { ...prev, [peerUid]: false };
+      });
+      syncConnectedPeers();
+    },
+    [removeAnalyser, syncConnectedPeers],
+  );
+
+  // Clean up all WebRTC peer connections & mic stream (called on leave/end/unmount)
+  const stopVoice = useCallback(
+    async (updateDocFlag = true) => {
+      const peerKeys = Array.from(peersRef.current.keys());
+      peerKeys.forEach((uid) => closePeer(uid));
+
+      removeAnalyser('local');
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((t) => t.stop());
+        localStreamRef.current = null;
+      }
+      if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
+        void audioContextRef.current.close().catch(() => {});
+        audioContextRef.current = null;
+      }
+      processedSignalsRef.current.clear();
+      setRemoteStreams({});
+      setConnectedPeerIds([]);
+      setSpeakingMap({});
+      setMicOn(false);
+      setMicConnected(false);
+      setSpeakerMuted(false);
+
+      if (updateDocFlag && activeRoomId && profile?.uid) {
+        await updateDoc(doc(db, 'world_rooms', activeRoomId, 'members', profile.uid), {
+          micOn: false,
+          isMuted: false,
+        }).catch(() => {});
+      }
+    },
+    [activeRoomId, profile?.uid, closePeer, removeAnalyser],
+  );
 
   // Clean up voice on unmount or room change
   useEffect(() => {
@@ -150,13 +323,410 @@ export function WorldRequestView({
     };
   }, [activeRoomId, stopVoice]);
 
-  // Check live microphone permission status when Voice tab opens
-  useEffect(() => {
-    if (activeTab !== 'voice') return;
-    if (typeof navigator === 'undefined' || !navigator.permissions?.query) {
-      setMicPermission('unknown');
-      return;
+  // Helper to send a WebRTC signal via instant Broadcast + reliable DB fallback
+  const emitVoiceSignal = useCallback(
+    async (msg: Omit<BroadcastVoicePayload, 'fromUid'>) => {
+      if (!activeRoomId || !profile?.uid) return;
+      const signalId = `${profile.uid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const fullPayload: BroadcastVoicePayload = {
+        ...msg,
+        fromUid: profile.uid,
+        signalId,
+      };
+
+      // 1. Instant Supabase Realtime Broadcast (~30ms)
+      if (voiceChannelRef.current) {
+        void voiceChannelRef.current
+          .send({
+            type: 'broadcast',
+            event: 'voice',
+            payload: fullPayload,
+          })
+          .catch(() => {});
+      }
+
+      // 2. DB fallback for offer/answer/ice so signaling still works if Broadcast lags
+      if (msg.toUid && (msg.kind === 'offer' || msg.kind === 'answer' || msg.kind === 'ice')) {
+        void addDoc(collection(db, 'world_rooms', activeRoomId, 'signals'), {
+          fromUid: profile.uid,
+          toUid: msg.toUid,
+          kind: msg.kind,
+          payload: msg.payload || '',
+          clientSigId: signalId,
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    },
+    [activeRoomId, profile?.uid],
+  );
+
+  // Flush queued ICE candidates once remoteDescription is set
+  const flushPendingIce = useCallback(async (peerUid: string, pc: RTCPeerConnection) => {
+    const queue = pendingIceRef.current.get(peerUid);
+    if (!queue || queue.length === 0 || !pc.remoteDescription) return;
+    pendingIceRef.current.delete(peerUid);
+    for (const candidate of queue) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        // Ignore stale candidate
+      }
     }
+  }, []);
+
+  // Ensure local audio tracks are attached to an RTCPeerConnection without duplication
+  const attachLocalTracksToPeer = useCallback((pc: RTCPeerConnection) => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const audioTracks = stream.getAudioTracks();
+    const senders = pc.getSenders();
+    audioTracks.forEach((track) => {
+      const existingAudioSender = senders.find((s) => s.track?.kind === 'audio' || (!s.track && senders.length > 0));
+      if (existingAudioSender) {
+        void existingAudioSender.replaceTrack(track).catch(() => {
+          try {
+            pc.addTrack(track, stream);
+          } catch {
+            // Already added
+          }
+        });
+      } else {
+        try {
+          pc.addTrack(track, stream);
+        } catch {
+          // Already added
+        }
+      }
+    });
+  }, []);
+
+  // Create or retrieve an RTCPeerConnection with full track, ICE, and speaking wiring
+  const getOrCreatePeer = useCallback(
+    (peerUid: string): RTCPeerConnection => {
+      const existing = peersRef.current.get(peerUid);
+      if (existing && existing.connectionState !== 'closed' && existing.signalingState !== 'closed') {
+        attachLocalTracksToPeer(existing);
+        return existing;
+      }
+      if (existing) {
+        closePeer(peerUid);
+      }
+
+      const pc = new RTCPeerConnection(RTC_CONFIG);
+
+      if (localStreamRef.current) {
+        localStreamRef.current.getAudioTracks().forEach((track) => {
+          if (localStreamRef.current) {
+            pc.addTrack(track, localStreamRef.current);
+          }
+        });
+      } else {
+        // Still allow receiving remote audio right away before local mic is granted
+        try {
+          pc.addTransceiver('audio', { direction: 'sendrecv' });
+        } catch {
+          // Ignore on older browsers
+        }
+      }
+
+      pc.onicecandidate = (evt) => {
+        if (evt.candidate) {
+          void emitVoiceSignal({
+            toUid: peerUid,
+            kind: 'ice',
+            payload: JSON.stringify(evt.candidate.toJSON()),
+          });
+        }
+      };
+
+      pc.ontrack = (evt) => {
+        const stream = evt.streams?.[0] ? evt.streams[0] : new MediaStream([evt.track]);
+        setRemoteStreams((prev) => ({ ...prev, [peerUid]: stream }));
+        attachAnalyser(`remote:${peerUid}`, stream);
+        syncConnectedPeers();
+      };
+
+      pc.onconnectionstatechange = () => {
+        syncConnectedPeers();
+        if (pc.connectionState === 'connected') {
+          setReconnecting(false);
+          setVoiceError('');
+        } else if (pc.connectionState === 'failed') {
+          try {
+            pc.restartIce();
+          } catch {
+            // Auto-reconnect watchdog will rebuild peer cleanly
+          }
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        syncConnectedPeers();
+        if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+          setReconnecting(false);
+          setVoiceError('');
+        } else if (pc.iceConnectionState === 'failed') {
+          try {
+            pc.restartIce();
+          } catch {
+            // Handled by 3-second watchdog
+          }
+        }
+      };
+
+      peersRef.current.set(peerUid, pc);
+      return pc;
+    },
+    [attachLocalTracksToPeer, attachAnalyser, closePeer, emitVoiceSignal, syncConnectedPeers],
+  );
+
+  // Send a WebRTC offer to a specific peer safely (glare-safe)
+  const sendOfferToPeer = useCallback(
+    async (peerUid: string, forceRestart = false) => {
+      if (!activeRoomId || !profile?.uid || peerUid === profile.uid) return;
+      if (makingOfferRef.current.has(peerUid)) return;
+      makingOfferRef.current.add(peerUid);
+      try {
+        if (forceRestart) {
+          closePeer(peerUid);
+        }
+        const pc = getOrCreatePeer(peerUid);
+        attachLocalTracksToPeer(pc);
+        if (pc.signalingState !== 'stable' && !forceRestart) {
+          return;
+        }
+        const offer = await pc.createOffer({
+          offerToReceiveAudio: true,
+          ...(forceRestart ? { iceRestart: true } : {}),
+        });
+        await pc.setLocalDescription(offer);
+        await emitVoiceSignal({
+          toUid: peerUid,
+          kind: 'offer',
+          payload: JSON.stringify(offer),
+        });
+      } catch {
+        // Auto-reconnect watchdog retries after 3s
+      } finally {
+        makingOfferRef.current.delete(peerUid);
+      }
+    },
+    [activeRoomId, profile?.uid, closePeer, getOrCreatePeer, attachLocalTracksToPeer, emitVoiceSignal],
+  );
+
+  // Handle incoming signaling message from either Broadcast or DB fallback
+  const handleIncomingSignal = useCallback(
+    async (sig: BroadcastVoicePayload, dbDocId?: string) => {
+      if (!activeRoomId || !profile?.uid) return;
+      if (sig.fromUid === profile.uid) return;
+      if (sig.toUid && sig.toUid !== profile.uid) return;
+
+      const dedupeKey = sig.signalId || dbDocId;
+      if (dedupeKey) {
+        if (processedSignalsRef.current.has(dedupeKey)) {
+          if (dbDocId) {
+            void deleteDoc(doc(db, 'world_rooms', activeRoomId, 'signals', dbDocId)).catch(() => {});
+          }
+          return;
+        }
+        processedSignalsRef.current.add(dedupeKey);
+        if (processedSignalsRef.current.size > 500) {
+          const oldest = processedSignalsRef.current.values().next().value;
+          if (oldest) processedSignalsRef.current.delete(oldest);
+        }
+      }
+
+      if (sig.kind === 'speaking') {
+        setSpeakingMap((prev) => ({
+          ...prev,
+          [sig.fromUid]: Boolean(sig.speaking),
+        }));
+        return;
+      }
+
+      if (sig.kind === 'ready') {
+        // Peer just joined / enabled mic -> deterministically let ONE side initiate offer (no collision)
+        const existingPc = peersRef.current.get(sig.fromUid);
+        const alreadyConnected =
+          existingPc &&
+          (existingPc.connectionState === 'connected' ||
+            existingPc.iceConnectionState === 'connected' ||
+            existingPc.iceConnectionState === 'completed');
+        if (!alreadyConnected) {
+          if (profile.uid > sig.fromUid) {
+            await sendOfferToPeer(sig.fromUid);
+          } else {
+            // Ask the initiator back
+            void emitVoiceSignal({ toUid: sig.fromUid, kind: 'ready' });
+          }
+        }
+        return;
+      }
+
+      try {
+        const pc = getOrCreatePeer(sig.fromUid);
+        if (!sig.payload) return;
+        const parsed = JSON.parse(sig.payload);
+
+        if (sig.kind === 'offer') {
+          const isPolite = profile.uid < sig.fromUid;
+          const offerCollision =
+            makingOfferRef.current.has(sig.fromUid) || pc.signalingState !== 'stable';
+
+          if (offerCollision && !isPolite) {
+            // Impolite peer ignores colliding offer; polite peer accepts ours
+            return;
+          }
+
+          if (offerCollision && isPolite && pc.signalingState !== 'stable') {
+            await Promise.all([
+              pc.setLocalDescription({ type: 'rollback' }),
+              pc.setRemoteDescription(new RTCSessionDescription(parsed)),
+            ]);
+          } else {
+            await pc.setRemoteDescription(new RTCSessionDescription(parsed));
+          }
+
+          attachLocalTracksToPeer(pc);
+          await flushPendingIce(sig.fromUid, pc);
+
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          await emitVoiceSignal({
+            toUid: sig.fromUid,
+            kind: 'answer',
+            payload: JSON.stringify(answer),
+          });
+        } else if (sig.kind === 'answer') {
+          if (pc.signalingState === 'have-local-offer') {
+            await pc.setRemoteDescription(new RTCSessionDescription(parsed));
+            await flushPendingIce(sig.fromUid, pc);
+          }
+        } else if (sig.kind === 'ice') {
+          if (pc.remoteDescription && pc.remoteDescription.type) {
+            await pc.addIceCandidate(new RTCIceCandidate(parsed));
+          } else {
+            const q = pendingIceRef.current.get(sig.fromUid) || [];
+            q.push(parsed);
+            pendingIceRef.current.set(sig.fromUid, q);
+          }
+        }
+      } catch {
+        // Transient WebRTC race — watchdog retries automatically
+      } finally {
+        if (dbDocId) {
+          void deleteDoc(doc(db, 'world_rooms', activeRoomId, 'signals', dbDocId)).catch(() => {});
+        }
+      }
+    },
+    [
+      activeRoomId,
+      profile?.uid,
+      getOrCreatePeer,
+      attachLocalTracksToPeer,
+      flushPendingIce,
+      emitVoiceSignal,
+      sendOfferToPeer,
+    ],
+  );
+
+  // Connect microphone with echoCancellation + noiseSuppression + autoGainControl
+  const requestAndConnectMic = useCallback(
+    async (enableSending = true): Promise<boolean> => {
+      if (!activeRoomId || !profile?.uid) return false;
+      setVoiceError('');
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setVoiceError('Aapke browser me Mic support available nahi hai.');
+        return false;
+      }
+
+      // If stream already exists and tracks are live, just toggle track.enabled cleanly
+      const existingTracks = localStreamRef.current?.getAudioTracks() || [];
+      if (existingTracks.length > 0 && existingTracks.every((t) => t.readyState === 'live')) {
+        existingTracks.forEach((t) => {
+          t.enabled = enableSending;
+        });
+        setMicPermission('granted');
+        setMicConnected(true);
+        setMicOn(enableSending);
+        await updateDoc(doc(db, 'world_rooms', activeRoomId, 'members', profile.uid), {
+          micOn: enableSending,
+        }).catch(() => {});
+        // Ensure all peers have our audio track
+        peersRef.current.forEach((pc) => attachLocalTracksToPeer(pc));
+        const others = membersRef.current.filter((m) => m.uid !== profile.uid);
+        for (const m of others) {
+          const pc = peersRef.current.get(m.uid);
+          if (!pc || (pc.connectionState !== 'connected' && pc.iceConnectionState !== 'connected')) {
+            if (profile.uid > m.uid) {
+              void sendOfferToPeer(m.uid);
+            } else {
+              void emitVoiceSignal({ toUid: m.uid, kind: 'ready' });
+            }
+          }
+        }
+        return true;
+      }
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia(AUDIO_CONSTRAINTS);
+        stream.getAudioTracks().forEach((t) => {
+          t.enabled = enableSending;
+        });
+        localStreamRef.current = stream;
+        attachAnalyser('local', stream);
+        setMicPermission('granted');
+        setMicConnected(true);
+        setMicOn(enableSending);
+        setVoiceError('');
+
+        await updateDoc(doc(db, 'world_rooms', activeRoomId, 'members', profile.uid), {
+          micOn: enableSending,
+          isMuted: speakerMuted,
+        }).catch(() => {});
+
+        // Attach tracks to any existing peers & immediately negotiate with all members
+        peersRef.current.forEach((pc) => attachLocalTracksToPeer(pc));
+
+        const others = membersRef.current.filter((m) => m.uid !== profile.uid);
+        for (const m of others) {
+          if (profile.uid > m.uid) {
+            await sendOfferToPeer(m.uid);
+          } else {
+            await emitVoiceSignal({ toUid: m.uid, kind: 'ready' });
+          }
+        }
+        return true;
+      } catch (err) {
+        const e = err as { name?: string; message?: string };
+        setMicConnected(false);
+        setMicOn(false);
+        if (e?.name === 'NotFoundError' || e?.name === 'DevicesNotFoundError') {
+          setVoiceError('Is device me microphone nahi mila. Headset ya mic connect karke try karein.');
+        } else if (e?.name === 'NotAllowedError' || e?.name === 'PermissionDeniedError') {
+          setMicPermission('denied');
+          setVoiceError('');
+        } else {
+          setVoiceError('Mic start nahi ho saka. Browser me Microphone Allow karke dubara click karein.');
+        }
+        return false;
+      }
+    },
+    [
+      activeRoomId,
+      profile?.uid,
+      speakerMuted,
+      attachAnalyser,
+      attachLocalTracksToPeer,
+      sendOfferToPeer,
+      emitVoiceSignal,
+    ],
+  );
+
+  // Check live microphone permission status
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.permissions?.query) return;
     let mounted = true;
     navigator.permissions
       .query({ name: 'microphone' as PermissionName })
@@ -176,6 +746,206 @@ export function WorldRequestView({
       mounted = false;
     };
   }, [activeTab]);
+
+  // If 2+ users are in the room AND mic permission is already granted, connect audio automatically
+  useEffect(() => {
+    if (!activeRoomId || !profile?.uid || !room) return;
+    if (members.length < 2) return;
+    if (activeTab === 'voice' && micPermission === 'granted' && !localStreamRef.current) {
+      void requestAndConnectMic(true);
+    }
+  }, [activeRoomId, profile?.uid, room, members.length, activeTab, micPermission, requestAndConnectMic]);
+
+  // When a new member joins while we're connected, negotiate audio immediately
+  useEffect(() => {
+    if (!activeRoomId || !profile?.uid || !room) return;
+    const otherUids = members.filter((m) => m.uid !== profile.uid).map((m) => m.uid);
+    const otherSet = new Set(otherUids);
+
+    // Clean up peers who left the room
+    Array.from(peersRef.current.keys()).forEach((uid) => {
+      if (!otherSet.has(uid)) {
+        closePeer(uid);
+      }
+    });
+
+    // If local mic is live, initiate or announce ready to any un-connected member
+    if (!localStreamRef.current) return;
+    otherUids.forEach((otherUid) => {
+      const pc = peersRef.current.get(otherUid);
+      const isLive =
+        pc &&
+        (pc.connectionState === 'connected' ||
+          pc.connectionState === 'connecting' ||
+          pc.iceConnectionState === 'connected' ||
+          pc.iceConnectionState === 'checking');
+      if (!isLive) {
+        if (profile.uid > otherUid) {
+          void sendOfferToPeer(otherUid);
+        } else {
+          void emitVoiceSignal({ toUid: otherUid, kind: 'ready' });
+        }
+      }
+    });
+  }, [members, activeRoomId, profile?.uid, room, closePeer, sendOfferToPeer, emitVoiceSignal]);
+
+  // 3-SECOND AUTO-RECONNECT WATCHDOG when 2+ users are in the room & audio isn't connected
+  useEffect(() => {
+    if (!activeRoomId || !profile?.uid || members.length < 2) return;
+
+    const timer = window.setInterval(() => {
+      if (!localStreamRef.current && activeTab !== 'voice') return;
+      const others = membersRef.current.filter((m) => m.uid !== profile.uid);
+      if (others.length === 0) return;
+
+      let needsRetry = false;
+      for (const other of others) {
+        const pc = peersRef.current.get(other.uid);
+        const hasRemoteAudio = Boolean(remoteStreamsRef.current[other.uid]);
+        const connected =
+          hasRemoteAudio &&
+          pc &&
+          (pc.connectionState === 'connected' ||
+            pc.iceConnectionState === 'connected' ||
+            pc.iceConnectionState === 'completed');
+
+        if (!connected) {
+          needsRetry = true;
+          const stale =
+            !pc ||
+            pc.connectionState === 'failed' ||
+            pc.connectionState === 'disconnected' ||
+            pc.connectionState === 'closed' ||
+            pc.iceConnectionState === 'failed' ||
+            pc.iceConnectionState === 'disconnected';
+
+          if (profile.uid > other.uid) {
+            void sendOfferToPeer(other.uid, stale);
+          } else {
+            void emitVoiceSignal({ toUid: other.uid, kind: 'ready' });
+          }
+        }
+      }
+      setReconnecting(needsRetry && Boolean(localStreamRef.current));
+    }, 3000);
+
+    return () => window.clearInterval(timer);
+  }, [activeRoomId, profile?.uid, members.length, activeTab, sendOfferToPeer, emitVoiceSignal]);
+
+  // Real-time speaking detector (animates Mic icon when someone speaks)
+  useEffect(() => {
+    if (!activeRoomId || !profile?.uid) return;
+    const interval = window.setInterval(() => {
+      const next: Record<string, boolean> = {};
+      let localSpeaking = false;
+
+      analysersRef.current.forEach((entry, key) => {
+        entry.analyser.getByteTimeDomainData(entry.data);
+        let sumSq = 0;
+        for (let i = 0; i < entry.data.length; i += 1) {
+          const norm = (entry.data[i] - 128) / 128;
+          sumSq += norm * norm;
+        }
+        const rms = Math.sqrt(sumSq / entry.data.length);
+        const isLoud = rms > 0.035;
+
+        if (key === 'local') {
+          localSpeaking = isLoud && micOnRef.current;
+          next[profile.uid] = localSpeaking;
+        } else if (key.startsWith('remote:')) {
+          const uid = key.slice('remote:'.length);
+          next[uid] = isLoud;
+        }
+      });
+
+      setSpeakingMap((prev) => {
+        let changed = false;
+        const merged = { ...prev };
+        Object.entries(next).forEach(([uid, val]) => {
+          if (merged[uid] !== val) {
+            merged[uid] = val;
+            changed = true;
+          }
+        });
+        return changed ? merged : prev;
+      });
+
+      if (lastSpeakingSentRef.current !== localSpeaking) {
+        lastSpeakingSentRef.current = localSpeaking;
+        void emitVoiceSignal({ kind: 'speaking', speaking: localSpeaking });
+      }
+    }, 120);
+
+    return () => window.clearInterval(interval);
+  }, [activeRoomId, profile?.uid, emitVoiceSignal]);
+
+  // Realtime Broadcast + DB fallback signaling listeners
+  useEffect(() => {
+    if (!activeRoomId || !profile?.uid) return;
+    if (!room?.memberIds?.includes(profile.uid)) return;
+
+    let cancelled = false;
+    let removeBroadcast: (() => void) | null = null;
+
+    // 1. Supabase Realtime Broadcast channel (instant WebRTC handshake)
+    void ensureSupabase()
+      .then((sb) => {
+        if (cancelled) return;
+        const channel = sb
+          .channel(`starkar:voice:${activeRoomId}`, {
+            config: { broadcast: { self: false } },
+          })
+          .on('broadcast', { event: 'voice' }, ({ payload }) => {
+            void handleIncomingSignal(payload as BroadcastVoicePayload);
+          })
+          .subscribe((status) => {
+            if (status === 'SUBSCRIBED') {
+              voiceChannelRef.current = channel;
+              // Announce presence on voice signaling channel immediately
+              void emitVoiceSignal({ kind: 'ready' });
+            }
+          });
+
+        removeBroadcast = () => {
+          voiceChannelRef.current = null;
+          void sb.removeChannel(channel);
+        };
+      })
+      .catch(() => {});
+
+    // 2. DB table fallback signaling
+    const q = query(
+      collection(db, 'world_rooms', activeRoomId, 'signals'),
+      where('toUid', '==', profile.uid),
+    );
+    const unsubDb = onSnapshot(
+      q,
+      (snap) => {
+        snap.docChanges().forEach((change) => {
+          if (change.type !== 'added') return;
+          const sigId = change.doc.id;
+          const sig = change.doc.data() as WorldRoomSignal & { clientSigId?: string };
+          void handleIncomingSignal(
+            {
+              fromUid: sig.fromUid,
+              toUid: sig.toUid,
+              kind: sig.kind,
+              payload: sig.payload,
+              signalId: sig.clientSigId || sigId,
+            },
+            sigId,
+          );
+        });
+      },
+      () => {},
+    );
+
+    return () => {
+      cancelled = true;
+      unsubDb();
+      removeBroadcast?.();
+    };
+  }, [activeRoomId, profile?.uid, room?.memberIds, handleIncomingSignal, emitVoiceSignal]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -222,7 +992,7 @@ export function WorldRequestView({
       },
       () => {
         setRoomNotice('Room connection error.');
-      }
+      },
     );
 
     const membersUnsub = onSnapshot(
@@ -234,14 +1004,14 @@ export function WorldRequestView({
         });
         setMembers(list);
       },
-      () => {}
+      () => {},
     );
 
     const msgsUnsub = onSnapshot(
       query(
         collection(db, 'world_rooms', activeRoomId, 'messages'),
         orderBy('createdAt', 'asc'),
-        limit(100)
+        limit(100),
       ),
       (snap) => {
         const list: WorldRoomMessage[] = [];
@@ -250,7 +1020,7 @@ export function WorldRequestView({
         });
         setMessages(list);
       },
-      () => {}
+      () => {},
     );
 
     return () => {
@@ -275,7 +1045,7 @@ export function WorldRequestView({
           } catch {
             next[m.uid] = false;
           }
-        })
+        }),
       );
       if (!cancelled) setFollowingMap(next);
     };
@@ -285,183 +1055,79 @@ export function WorldRequestView({
     };
   }, [members, profile?.uid]);
 
-  // Helper to create or retrieve an RTCPeerConnection
-  const getOrCreatePeer = useCallback(
-    (peerUid: string): RTCPeerConnection => {
-      const existing = peersRef.current.get(peerUid);
-      if (existing) return existing;
-
-      const pc = new RTCPeerConnection(RTC_CONFIG);
-
-      if (localStreamRef.current) {
-        localStreamRef.current.getTracks().forEach((track) => {
-          if (localStreamRef.current) {
-            pc.addTrack(track, localStreamRef.current);
-          }
-        });
-      }
-
-      pc.onicecandidate = (evt) => {
-        if (evt.candidate && activeRoomId && profile?.uid) {
-          void addDoc(collection(db, 'world_rooms', activeRoomId, 'signals'), {
-            fromUid: profile.uid,
-            toUid: peerUid,
-            kind: 'ice',
-            payload: JSON.stringify(evt.candidate.toJSON()),
-            createdAt: serverTimestamp(),
-          }).catch(() => {});
-        }
-      };
-
-      pc.ontrack = (evt) => {
-        const [stream] = evt.streams;
-        if (stream) {
-          setRemoteStreams((prev) => ({ ...prev, [peerUid]: stream }));
-        }
-      };
-
-      pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'closed' || pc.connectionState === 'failed') {
-          peersRef.current.delete(peerUid);
-          setRemoteStreams((prev) => {
-            const next = { ...prev };
-            delete next[peerUid];
-            return next;
-          });
-        }
-      };
-
-      peersRef.current.set(peerUid, pc);
-      return pc;
-    },
-    [activeRoomId, profile?.uid]
-  );
-
-  // Incoming WebRTC signals listener (strictly filtered by toUid to match Firestore rules)
-  useEffect(() => {
-    if (!activeRoomId || !profile?.uid) return;
-    if (!room?.memberIds?.includes(profile.uid)) return;
-
-    const q = query(
-      collection(db, 'world_rooms', activeRoomId, 'signals'),
-      where('toUid', '==', profile.uid)
-    );
-
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        snap.docChanges().forEach((change) => {
-          if (change.type !== 'added') return;
-          const sigId = change.doc.id;
-          if (processedSignalsRef.current.has(sigId)) return;
-          processedSignalsRef.current.add(sigId);
-
-          const sig = change.doc.data() as WorldRoomSignal;
-          void (async () => {
-            try {
-              const pc = getOrCreatePeer(sig.fromUid);
-              const parsed = JSON.parse(sig.payload);
-              if (sig.kind === 'offer') {
-                await pc.setRemoteDescription(new RTCSessionDescription(parsed));
-                const answer = await pc.createAnswer();
-                await pc.setLocalDescription(answer);
-                await addDoc(collection(db, 'world_rooms', activeRoomId, 'signals'), {
-                  fromUid: profile.uid,
-                  toUid: sig.fromUid,
-                  kind: 'answer',
-                  payload: JSON.stringify(answer),
-                  createdAt: serverTimestamp(),
-                });
-              } else if (sig.kind === 'answer') {
-                if (pc.signalingState === 'have-local-offer') {
-                  await pc.setRemoteDescription(new RTCSessionDescription(parsed));
-                }
-              } else if (sig.kind === 'ice') {
-                await pc.addIceCandidate(new RTCIceCandidate(parsed));
-              }
-            } catch {
-              // Ignore transient WebRTC race conditions
-            } finally {
-              void deleteDoc(doc(db, 'world_rooms', activeRoomId, 'signals', sigId)).catch(() => {});
-            }
-          })();
-        });
-      },
-      () => {}
-    );
-
-    return () => unsub();
-  }, [activeRoomId, profile?.uid, room?.memberIds, getOrCreatePeer]);
-
-  // Turn Mic On/Off and initiate WebRTC offers to current room members
-  const handleToggleMic = async () => {
-    if (!activeRoomId || !profile?.uid) return;
-    setVoiceError('');
-    if (micOn) {
-      await stopVoice(true);
-      return;
+  // Clicking "MIC / VOICE CHAT" tab immediately requests Mic permission inside the user gesture
+  const handleOpenVoiceTab = () => {
+    setActiveTab('voice');
+    if (audioContextRef.current && audioContextRef.current.state === 'suspended') {
+      void audioContextRef.current.resume().catch(() => {});
     }
-    try {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        setVoiceError('Aapke browser me Mic support available nahi hai.');
-        return;
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      localStreamRef.current = stream;
-      setMicPermission('granted');
-      setMicOn(true);
-      setIsMuted(false);
-
-      await updateDoc(doc(db, 'world_rooms', activeRoomId, 'members', profile.uid), {
-        micOn: true,
-        isMuted: false,
-      }).catch(() => {});
-
-      const others = members.filter((m) => m.uid !== profile.uid);
-      for (const m of others) {
-        try {
-          const pc = getOrCreatePeer(m.uid);
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          await addDoc(collection(db, 'world_rooms', activeRoomId, 'signals'), {
-            fromUid: profile.uid,
-            toUid: m.uid,
-            kind: 'offer',
-            payload: JSON.stringify(offer),
-            createdAt: serverTimestamp(),
-          });
-        } catch {
-          // Continue negotiating remaining peers
+    if (!localStreamRef.current) {
+      void requestAndConnectMic(true);
+    } else {
+      // Ensure peer connections are live when returning to Voice tab
+      const others = membersRef.current.filter((m) => m.uid !== profile?.uid);
+      others.forEach((m) => {
+        const pc = peersRef.current.get(m.uid);
+        if (!pc || pc.connectionState !== 'connected') {
+          if (profile?.uid && profile.uid > m.uid) {
+            void sendOfferToPeer(m.uid);
+          } else {
+            void emitVoiceSignal({ toUid: m.uid, kind: 'ready' });
+          }
         }
-      }
-    } catch (err) {
-      const e = err as { name?: string; message?: string };
-      if (e?.name === 'NotFoundError' || e?.name === 'DevicesNotFoundError') {
-        setVoiceError('Is device me microphone nahi mila. Headset ya mic connect karke try karein.');
-      } else if (e?.name === 'NotAllowedError' || e?.name === 'PermissionDeniedError') {
-        setMicPermission('denied');
-        const policyBlocked = (e?.message || '').toLowerCase().includes('policy');
-        setVoiceError(
-          policyBlocked
-            ? 'Preview window me mic block hai. App ko naye tab me khol kar ya address bar se Mic permission Allow karein.'
-            : 'Mic blocked hai. Browser address bar ke lock/settings icon → Permissions → Microphone → Allow select karein, phir dobara Mic On dabayein.'
-        );
-      } else {
-        setVoiceError('Mic start nahi ho saka. Browser me Microphone Allow karke retry karein.');
-      }
+      });
     }
   };
 
-  const handleToggleMute = async () => {
-    if (!activeRoomId || !profile?.uid || !localStreamRef.current) return;
-    const nextMuted = !isMuted;
+  // Button 1: Mic ON / OFF — keeps WebRTC peer connection ALIVE (just pauses outgoing mic track)
+  const handleToggleMic = async () => {
+    if (!activeRoomId || !profile?.uid) return;
+    setVoiceError('');
+    if (!localStreamRef.current) {
+      await requestAndConnectMic(true);
+      return;
+    }
+    const nextMicOn = !micOn;
     localStreamRef.current.getAudioTracks().forEach((track) => {
-      track.enabled = !nextMuted;
+      track.enabled = nextMicOn;
     });
-    setIsMuted(nextMuted);
+    setMicOn(nextMicOn);
     await updateDoc(doc(db, 'world_rooms', activeRoomId, 'members', profile.uid), {
-      isMuted: nextMuted,
+      micOn: nextMicOn,
     }).catch(() => {});
+    if (!nextMicOn) {
+      setSpeakingMap((prev) => ({ ...prev, [profile.uid]: false }));
+      void emitVoiceSignal({ kind: 'speaking', speaking: false });
+    }
+  };
+
+  // Button 2: Speaker Mute / Unmute — independent from Mic ON/OFF
+  const handleToggleSpeaker = async () => {
+    const nextMuted = !speakerMuted;
+    setSpeakerMuted(nextMuted);
+    if (!nextMuted && audioContextRef.current && audioContextRef.current.state === 'suspended') {
+      void audioContextRef.current.resume().catch(() => {});
+    }
+    if (activeRoomId && profile?.uid) {
+      await updateDoc(doc(db, 'world_rooms', activeRoomId, 'members', profile.uid), {
+        isMuted: nextMuted,
+      }).catch(() => {});
+    }
+  };
+
+  // Manual reconnect trigger
+  const handleForceReconnect = async () => {
+    if (!activeRoomId || !profile?.uid) return;
+    setReconnecting(true);
+    setVoiceError('');
+    if (!localStreamRef.current) {
+      await requestAndConnectMic(true);
+    }
+    const others = membersRef.current.filter((m) => m.uid !== profile.uid);
+    for (const m of others) {
+      await sendOfferToPeer(m.uid, true);
+    }
+    window.setTimeout(() => setReconnecting(false), 3000);
   };
 
   // Send World Request & open Group Room as Leader
@@ -554,16 +1220,7 @@ export function WorldRequestView({
         updatedAt: serverTimestamp(),
       });
       await deleteDoc(doc(db, 'world_rooms', activeRoomId, 'members', targetUid)).catch(() => {});
-      const pc = peersRef.current.get(targetUid);
-      if (pc) {
-        pc.close();
-        peersRef.current.delete(targetUid);
-      }
-      setRemoteStreams((prev) => {
-        const next = { ...prev };
-        delete next[targetUid];
-        return next;
-      });
+      closePeer(targetUid);
       setRoomNotice('Member ko group se nikal diya gaya.');
     } catch {
       setRoomNotice('Kick failed. Dubara try karein.');
@@ -653,8 +1310,8 @@ export function WorldRequestView({
         query(
           collection(db, 'follows'),
           where('followingId', '==', profile.uid),
-          limit(50)
-        )
+          limit(50),
+        ),
       );
       const followerIds = new Set<string>();
       followersSnap.forEach((d) => {
@@ -733,6 +1390,9 @@ export function WorldRequestView({
     });
   }, [members, room]);
 
+  // Real active audio connection count: self (when mic connected) + connected remote peers
+  const activeAudioConnections = (micConnected ? 1 : 0) + connectedPeerIds.length;
+
   // ── Lobby View ─────────────────────────────────────────────────────────────
   if (!activeRoomId || !room) {
     return (
@@ -803,9 +1463,14 @@ export function WorldRequestView({
   // ── Active Group Room View ─────────────────────────────────────────────────
   return (
     <div className="max-w-4xl mx-auto px-4 py-5 lg:py-7 space-y-5">
-      {/* Hidden audio elements for remote WebRTC peers */}
+      {/* Hidden audio elements for remote WebRTC peers (speakerMuted is independent from micOn) */}
       {Object.entries(remoteStreams).map(([uid, stream]) => (
-        <RemoteAudio key={uid} stream={stream} />
+        <RemoteAudio
+          key={uid}
+          stream={stream}
+          muted={speakerMuted}
+          onAutoplayBlocked={setAutoplayBlocked}
+        />
       ))}
 
       {/* Room Header */}
@@ -861,25 +1526,48 @@ export function WorldRequestView({
           const memberIsLeader = member.uid === room.leaderId;
           const isMe = member.uid === profile?.uid;
           const isFollowing = Boolean(followingMap[member.uid]);
+          const memberMicOn = isMe ? micOn : Boolean(member.micOn);
+          const memberSpeakerMuted = isMe ? speakerMuted : Boolean(member.isMuted);
+          const isSpeaking = Boolean(speakingMap[member.uid]) && memberMicOn;
+          const isPeerAudioLive = isMe ? micConnected : connectedPeerIds.includes(member.uid);
+
           return (
             <div
               key={member.uid}
-              className="rounded-2xl bg-white dark:bg-[#111115] border border-neutral-200 dark:border-neutral-800 p-3.5 flex items-center justify-between gap-3"
+              className={`rounded-2xl bg-white dark:bg-[#111115] border p-3.5 flex items-center justify-between gap-3 transition-colors ${
+                isSpeaking
+                  ? 'border-emerald-500 shadow-sm shadow-emerald-500/20'
+                  : 'border-neutral-200 dark:border-neutral-800'
+              }`}
             >
               <button
                 type="button"
                 onClick={() => onViewProfile?.(member.uid)}
                 className="flex items-center gap-3 min-w-0 flex-1 text-left"
               >
-                <Avatar
-                  src={member.avatarUrl}
-                  name={member.displayName}
-                  size="md"
-                  hasStoryRing={member.micOn && !member.isMuted}
-                />
+                <div className="relative shrink-0">
+                  <Avatar
+                    src={member.avatarUrl}
+                    name={member.displayName}
+                    size="md"
+                    hasStoryRing={memberMicOn}
+                  />
+                  {isSpeaking && (
+                    <span className="absolute -inset-1 rounded-full border-2 border-emerald-500 animate-ping pointer-events-none" />
+                  )}
+                </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <p className="text-sm font-semibold truncate">{member.displayName}</p>
+                    {memberMicOn ? (
+                      <Mic
+                        className={`w-3.5 h-3.5 text-emerald-500 shrink-0 ${
+                          isSpeaking ? 'animate-bounce scale-110' : ''
+                        }`}
+                      />
+                    ) : (
+                      <MicOff className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                    )}
                     {memberIsLeader && (
                       <span
                         title="Group Leader"
@@ -890,20 +1578,20 @@ export function WorldRequestView({
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 text-[11px] text-neutral-500">
+                  <div className="flex items-center gap-1.5 text-[11px] text-neutral-500 flex-wrap">
                     <span className="truncate">@{member.username}</span>
                     <span>·</span>
-                    <span
-                      className={
-                        member.micOn
-                          ? member.isMuted
-                            ? 'text-amber-500'
-                            : 'text-emerald-500'
-                          : 'text-neutral-400'
-                      }
-                    >
-                      {member.micOn ? (member.isMuted ? 'Muted' : 'Mic On') : 'Mic Off'}
+                    <span className={memberMicOn ? 'text-emerald-500 font-medium' : 'text-neutral-400'}>
+                      {isSpeaking ? 'Speaking…' : memberMicOn ? 'Mic On' : 'Mic Off'}
                     </span>
+                    {isPeerAudioLive && !memberMicOn && (
+                      <span className="text-[10px] text-neutral-400">(Connected)</span>
+                    )}
+                    {memberSpeakerMuted && (
+                      <span className="inline-flex items-center gap-0.5 text-amber-500">
+                        <VolumeX className="w-3 h-3" />
+                      </span>
+                    )}
                   </div>
                 </div>
               </button>
@@ -979,13 +1667,14 @@ export function WorldRequestView({
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('voice')}
-            className={`h-11 text-xs font-bold tracking-wide uppercase transition-colors ${
+            onClick={handleOpenVoiceTab}
+            className={`h-11 text-xs font-bold tracking-wide uppercase transition-colors flex items-center justify-center gap-1.5 ${
               activeTab === 'voice'
                 ? 'text-[#9B731E] dark:text-[#E7C97A] border-b-2 border-[#C9A24B] bg-[#C9A24B]/[0.06]'
                 : 'text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200'
             }`}
           >
+            <Mic className={`w-3.5 h-3.5 ${micConnected ? 'text-emerald-500' : ''}`} />
             Mic / Voice Chat
           </button>
         </div>
@@ -1071,77 +1760,141 @@ export function WorldRequestView({
             </form>
           </div>
         ) : (
-          <div className="p-6 flex flex-col items-center justify-center text-center gap-4 min-h-[260px]">
-            <div
-              className={`w-20 h-20 rounded-full flex items-center justify-center border-2 transition-all ${
-                micOn && !isMuted
-                  ? 'border-emerald-500 bg-emerald-500/15 text-emerald-500'
-                  : micOn && isMuted
-                  ? 'border-amber-500 bg-amber-500/15 text-amber-500'
-                  : 'border-neutral-300 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-800 text-neutral-500'
-              }`}
-            >
-              {micOn && !isMuted ? <Mic className="w-9 h-9" /> : <MicOff className="w-9 h-9" />}
-            </div>
-
-            <div>
-              <p className="text-sm font-semibold">
-                {micOn ? (isMuted ? 'Mic Muted' : 'Voice Chat Live') : 'Voice Chat Off'}
-              </p>
-              <p className="text-xs text-neutral-500 mt-1">
-                {Object.keys(remoteStreams).length} active audio connection(s)
-              </p>
-              {!micOn && micPermission !== 'unknown' && (
-                <p
-                  className={`text-[11px] mt-1 font-medium ${
-                    micPermission === 'granted'
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : micPermission === 'denied'
-                      ? 'text-red-500'
-                      : 'text-amber-600 dark:text-amber-400'
-                  }`}
-                >
-                  Permission: {micPermission === 'granted' ? 'Allowed' : micPermission === 'denied' ? 'Blocked (Allow in browser settings)' : 'Tap Mic On to allow'}
-                </p>
+          <div className="p-6 flex flex-col items-center justify-center text-center gap-4 min-h-[280px]">
+            {/* Big status mic icon */}
+            <div className="relative">
+              <div
+                className={`w-20 h-20 rounded-full flex items-center justify-center border-2 transition-all ${
+                  micPermission === 'denied'
+                    ? 'border-red-500 bg-red-500/15 text-red-500'
+                    : micConnected && micOn
+                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-500'
+                      : micConnected && !micOn
+                        ? 'border-amber-500 bg-amber-500/15 text-amber-500'
+                        : 'border-neutral-300 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-800 text-neutral-500'
+                }`}
+              >
+                {micPermission === 'denied' ? (
+                  <MicOff className="w-9 h-9" />
+                ) : micConnected && micOn ? (
+                  <Mic className={`w-9 h-9 ${speakingMap[profile?.uid || ''] ? 'animate-bounce' : ''}`} />
+                ) : (
+                  <MicOff className="w-9 h-9" />
+                )}
+              </div>
+              {micConnected && micOn && speakingMap[profile?.uid || ''] && (
+                <span className="absolute -inset-1.5 rounded-full border-2 border-emerald-500 animate-ping pointer-events-none" />
               )}
             </div>
 
-            {voiceError && (
-              <div className="text-xs text-red-600 dark:text-red-400 bg-red-500/10 border border-red-500/25 rounded-xl px-3.5 py-2.5 max-w-sm leading-relaxed space-y-1.5">
-                <p>{voiceError}</p>
-                {micPermission === 'denied' && (
-                  <p className="text-[11px] text-neutral-600 dark:text-neutral-300">
-                    Chrome/Android: Upar URL bar ke left icon → Permissions → Microphone → Allow.
+            {/* Clear Status Labels */}
+            <div className="space-y-1">
+              {micPermission === 'denied' ? (
+                <button
+                  type="button"
+                  onClick={() => void requestAndConnectMic(true)}
+                  className="text-xs font-bold text-red-600 dark:text-red-400 bg-red-500/10 border border-red-500/30 rounded-xl px-4 py-2.5 hover:bg-red-500/20 transition-colors"
+                >
+                  Mic Permission Band Hai, Yahan Click Karke ON Karo
+                </button>
+              ) : (
+                <>
+                  <p className={`text-sm font-semibold ${micConnected ? 'text-emerald-500' : ''}`}>
+                    {micConnected ? 'Mic Connected' : 'Connecting Mic…'}
                   </p>
-                )}
+                  <p className="text-xs text-neutral-500">
+                    {activeAudioConnections} active audio connection(s)
+                    {reconnecting && members.length >= 2 && connectedPeerIds.length === 0
+                      ? ' · Reconnecting…'
+                      : ''}
+                  </p>
+                </>
+              )}
+            </div>
+
+            {autoplayBlocked && !speakerMuted && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoplayBlocked(false);
+                  if (audioContextRef.current && audioContextRef.current.state === 'suspended') {
+                    void audioContextRef.current.resume().catch(() => {});
+                  }
+                  const audios = document.querySelectorAll('audio');
+                  audios.forEach((a) => {
+                    a.muted = false;
+                    void a.play().catch(() => {});
+                  });
+                }}
+                className="text-xs font-semibold text-[#9B731E] dark:text-[#E7C97A] bg-[#C9A24B]/15 border border-[#C9A24B]/40 rounded-xl px-4 py-2"
+              >
+                Dusre ki awaaz sunne ke liye yahan tap karein
+              </button>
+            )}
+
+            {voiceError && (
+              <div className="text-xs text-red-600 dark:text-red-400 bg-red-500/10 border border-red-500/25 rounded-xl px-3.5 py-2.5 max-w-sm leading-relaxed">
+                {voiceError}
               </div>
             )}
 
+            {/* Two Strictly Separate Controls: Mic ON/OFF and Speaker Mute/Unmute */}
             <div className="flex flex-wrap items-center justify-center gap-3">
+              {/* Button 1: Mic ON / OFF */}
               <button
                 type="button"
                 onClick={() => void handleToggleMic()}
-                className={`h-11 px-5 rounded-xl text-xs font-bold flex items-center gap-2 transition-opacity ${
-                  micOn
-                    ? 'border border-red-500/40 text-red-600 dark:text-red-400 hover:bg-red-500/10'
-                    : 'gold-gradient-bg text-[#09090B] hover:opacity-95'
+                className={`h-11 px-5 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors ${
+                  micPermission === 'denied'
+                    ? 'border border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400'
+                    : micConnected && micOn
+                      ? 'bg-emerald-500 text-white hover:bg-emerald-600'
+                      : 'border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800'
                 }`}
               >
-                {micOn ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                {micOn ? 'Mic Off' : 'Mic On'}
+                {micConnected && micOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                {micConnected ? (micOn ? 'Mic On' : 'Mic Off') : 'Turn Mic On'}
               </button>
 
-              {micOn && (
+              {/* Button 2: Speaker Mute / Unmute */}
+              <button
+                type="button"
+                onClick={() => void handleToggleSpeaker()}
+                className={`h-11 px-5 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors border ${
+                  speakerMuted
+                    ? 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                    : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                }`}
+              >
+                {speakerMuted ? (
+                  <>
+                    <VolumeX className="w-4 h-4" />
+                    Speaker Muted
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="w-4 h-4" />
+                    Speaker On
+                  </>
+                )}
+              </button>
+
+              {/* Manual Reconnect helper when 2+ members are in room */}
+              {members.length >= 2 && (
                 <button
                   type="button"
-                  onClick={() => void handleToggleMute()}
-                  className="h-11 px-5 rounded-xl border border-neutral-300 dark:border-neutral-700 text-xs font-bold flex items-center gap-2 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  onClick={() => void handleForceReconnect()}
+                  className="h-11 px-4 rounded-xl border border-neutral-300 dark:border-neutral-700 text-xs font-semibold flex items-center gap-1.5 hover:border-[#C9A24B]"
                 >
-                  {isMuted ? <VolumeX className="w-4 h-4 text-amber-500" /> : <Volume2 className="w-4 h-4 text-emerald-500" />}
-                  {isMuted ? 'Unmute' : 'Mute'}
+                  <RefreshCw className={`w-3.5 h-3.5 ${reconnecting ? 'animate-spin' : ''}`} />
+                  Reconnect
                 </button>
               )}
             </div>
+
+            <p className="text-[11px] text-neutral-400 max-w-sm">
+              Mic Off karne se aapki awaaz nahi jayegi par connection bana rahega. Speaker Mute karne se dusre ki awaaz band hogi.
+            </p>
           </div>
         )}
       </div>
