@@ -542,8 +542,13 @@ export interface WorldRoomMessage {
   id: string;
   senderId: string;
   senderName: string;
+  senderUsername?: string;
   senderAvatarUrl?: string;
   text: string;
+  messageType?: 'text' | 'gif' | 'sticker' | 'system';
+  isSystem?: boolean;
+  gifId?: string;
+  stickerId?: string;
   createdAt?: Timestamp | null;
 }
 

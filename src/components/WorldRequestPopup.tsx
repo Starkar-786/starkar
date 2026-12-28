@@ -29,12 +29,15 @@ const MODE_LABEL: Record<WorldMode, string> = {
   squad: 'SQUAD',
 };
 
+const REQUEST_TTL_MS = 30 * 1000;
+
 export function WorldRequestPopup({ currentRoomId, onJoinedRoom }: WorldRequestPopupProps) {
   const { profile } = useAuth();
   const [requests, setRequests] = useState<WorldRequest[]>([]);
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<string>('');
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   // Global real-time online presence heartbeat (30s interval, 2m idle timeout, instant offline on hide/close)
   usePresenceHeartbeat(profile);
@@ -49,7 +52,7 @@ export function WorldRequestPopup({ currentRoomId, onJoinedRoom }: WorldRequestP
     const q = query(
       collection(db, 'world_requests'),
       where('status', '==', 'open'),
-      limit(20)
+      limit(20),
     );
 
     const unsub = onSnapshot(
@@ -65,30 +68,40 @@ export function WorldRequestPopup({ currentRoomId, onJoinedRoom }: WorldRequestP
           return tb - ta;
         });
         setRequests(rows);
+        setNowMs(Date.now());
       },
       () => {
         // Ignore listener hiccups silently
-      }
+      },
     );
 
     return () => unsub();
   }, [profile?.uid]);
 
+  // Smooth countdown timer tick so 30s bar shrinks & auto-expires immediately
+  useEffect(() => {
+    if (requests.length === 0) return;
+    const interval = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 250);
+    return () => window.clearInterval(interval);
+  }, [requests.length]);
+
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(''), 2800);
+    const t = window.setTimeout(() => setToast(''), 3000);
     return () => window.clearTimeout(t);
   }, [toast]);
 
   const activeRequest = useMemo(() => {
     if (!profile?.uid) return null;
-    const nowIso = new Date().toISOString();
     return (
       requests.find((req) => {
         if (dismissedIds.has(req.id)) return false;
         if (req.senderId === profile.uid) return false;
         if (req.roomId && req.roomId === currentRoomId) return false;
-        if (req.expiresAt && req.expiresAt <= nowIso) return false;
+        const expiresMs = req.expiresAt ? Date.parse(req.expiresAt) : 0;
+        if (expiresMs && expiresMs <= nowMs) return false;
         if (req.acceptedBy?.includes(profile.uid)) return false;
         if (req.rejectedBy?.includes(profile.uid)) return false;
         if (req.scope === 'invite') {
@@ -97,7 +110,17 @@ export function WorldRequestPopup({ currentRoomId, onJoinedRoom }: WorldRequestP
         return true;
       }) || null
     );
-  }, [requests, profile?.uid, dismissedIds, currentRoomId]);
+  }, [requests, profile?.uid, dismissedIds, currentRoomId, nowMs]);
+
+  const remainingMs = useMemo(() => {
+    if (!activeRequest?.expiresAt) return 0;
+    const expiresMs = Date.parse(activeRequest.expiresAt);
+    if (!Number.isFinite(expiresMs)) return 0;
+    return Math.max(0, Math.min(REQUEST_TTL_MS, expiresMs - nowMs));
+  }, [activeRequest, nowMs]);
+
+  const remainingSec = Math.ceil(remainingMs / 1000);
+  const progressPct = Math.max(0, Math.min(100, (remainingMs / REQUEST_TTL_MS) * 100));
 
   const dismissLocal = (id: string) => {
     setDismissedIds((prev) => {
@@ -122,8 +145,29 @@ export function WorldRequestPopup({ currentRoomId, onJoinedRoom }: WorldRequestP
 
   const handleAccept = async (req: WorldRequest) => {
     if (!profile?.uid) return;
+
+    // Enforce strict 30-second expiry before joining
+    const expiresMs = req.expiresAt ? Date.parse(req.expiresAt) : 0;
+    if (expiresMs && expiresMs <= Date.now()) {
+      dismissLocal(req.id);
+      setToast('Request Expire Ho Gayi');
+      return;
+    }
+
     setBusyId(req.id);
     try {
+      // Re-check latest request expiry from DB to prevent stale accepts
+      const reqSnap = await getDoc(doc(db, 'world_requests', req.id));
+      if (reqSnap.exists()) {
+        const latestReq = reqSnap.data() as WorldRequest;
+        const latestExpires = latestReq.expiresAt ? Date.parse(latestReq.expiresAt) : 0;
+        if (latestReq.status !== 'open' || (latestExpires && latestExpires <= Date.now())) {
+          dismissLocal(req.id);
+          setToast('Request Expire Ho Gayi');
+          return;
+        }
+      }
+
       const roomRef = doc(db, 'world_rooms', req.roomId);
       const roomSnap = await getDoc(roomRef);
       if (!roomSnap.exists()) {
@@ -179,7 +223,7 @@ export function WorldRequestPopup({ currentRoomId, onJoinedRoom }: WorldRequestP
       onJoinedRoom(req.roomId);
     } catch {
       dismissLocal(req.id);
-      setToast('Room join nahi ho saka. Shayad room full ya close ho gaya.');
+      setToast('Request Expire Ho Gayi');
     } finally {
       setBusyId(null);
     }
@@ -199,42 +243,69 @@ export function WorldRequestPopup({ currentRoomId, onJoinedRoom }: WorldRequestP
         <div
           role="dialog"
           aria-label="World Request"
-          className="pointer-events-auto w-[264px] rounded-2xl bg-white dark:bg-[#121216] border border-[#C9A24B]/50 shadow-2xl shadow-black/40 p-3.5"
+          className="pointer-events-auto w-[276px] rounded-2xl bg-white dark:bg-[#121216] border border-[#C9A24B]/50 shadow-2xl shadow-black/40 overflow-hidden"
         >
-          <div className="flex items-center gap-3 mb-3">
-            <Avatar
-              src={activeRequest.senderAvatarUrl}
-              name={activeRequest.senderName}
-              size="md"
-              hasStoryRing
+          {/* 30-Second Shrinking Countdown Bar */}
+          <div className="w-full h-1.5 bg-neutral-200 dark:bg-neutral-800 overflow-hidden">
+            <div
+              className={`h-full transition-[width] duration-200 ease-linear ${
+                remainingSec <= 8 ? 'bg-red-500' : 'gold-gradient-bg'
+              }`}
+              style={{ width: `${progressPct}%` }}
             />
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold text-neutral-900 dark:text-neutral-50 truncate">
-                {activeRequest.senderName}
-              </p>
-              <p className="text-xs font-semibold tracking-wider text-[#B38728] dark:text-[#E7C97A]">
-                {MODE_LABEL[activeRequest.mode] || 'SQUAD'}
-              </p>
-            </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={busyId === activeRequest.id}
-              onClick={() => void handleAccept(activeRequest)}
-              className="h-9 rounded-lg gold-gradient-bg text-[#09090B] text-xs font-bold tracking-wide hover:opacity-95 disabled:opacity-60 transition-opacity"
-            >
-              {busyId === activeRequest.id ? '...' : 'ACCEPT'}
-            </button>
-            <button
-              type="button"
-              disabled={busyId === activeRequest.id}
-              onClick={() => void handleReject(activeRequest)}
-              className="h-9 rounded-lg border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 text-xs font-bold tracking-wide hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-60 transition-colors"
-            >
-              REJECT
-            </button>
+          <div className="p-3.5">
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <span className="text-[10px] font-bold tracking-wider uppercase text-[#B38728] dark:text-[#E7C97A]">
+                {MODE_LABEL[activeRequest.mode] || 'SQUAD'} REQUEST
+              </span>
+              <span
+                className={`text-[11px] font-bold tabular-nums px-2 py-0.5 rounded-full ${
+                  remainingSec <= 8
+                    ? 'bg-red-500/15 text-red-500'
+                    : 'bg-[#C9A24B]/15 text-[#B38728] dark:text-[#E7C97A]'
+                }`}
+              >
+                {remainingSec}s
+              </span>
+            </div>
+
+            <div className="flex items-center gap-3 mb-3">
+              <Avatar
+                src={activeRequest.senderAvatarUrl}
+                name={activeRequest.senderName}
+                size="md"
+                hasStoryRing
+              />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-neutral-900 dark:text-neutral-50 truncate">
+                  {activeRequest.senderName}
+                </p>
+                <p className="text-[11px] text-neutral-500 truncate">
+                  @{activeRequest.senderUsername}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={busyId === activeRequest.id}
+                onClick={() => void handleAccept(activeRequest)}
+                className="h-9 rounded-lg gold-gradient-bg text-[#09090B] text-xs font-bold tracking-wide hover:opacity-95 disabled:opacity-60 transition-opacity"
+              >
+                {busyId === activeRequest.id ? '...' : 'ACCEPT'}
+              </button>
+              <button
+                type="button"
+                disabled={busyId === activeRequest.id}
+                onClick={() => void handleReject(activeRequest)}
+                className="h-9 rounded-lg border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 text-xs font-bold tracking-wide hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-60 transition-colors"
+              >
+                REJECT
+              </button>
+            </div>
           </div>
         </div>
       )}
